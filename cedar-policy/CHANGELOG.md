@@ -14,6 +14,13 @@ Starting with version 3.2.4, changes marked with a star (*) are _language breaki
 
 Cedar Language Version: TBD
 
+### Added
+
+- Implemented [RFC 104](https://github.com/cedar-policy/rfcs/pull/104), adding
+  a human-readable Cedar syntax for entity data under the experimental flag `cedar-entity-syntax`.
+  Adds `Entities::from_cedar_str()` and `Entities::to_cedar_string()` APIs, and `--entities-format cedar`
+  CLI option. (#2478)
+
 ### Changed
 
 - The JSON schema returned by `ffi::link_schemas` writes record types shared more than once as a generated common

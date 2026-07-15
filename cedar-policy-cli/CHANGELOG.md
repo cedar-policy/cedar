@@ -5,6 +5,11 @@ Changes to the Cedar language, which are likely to affect users of the CLI, are 
 
 ## Unreleased
 
+### Added
+
+- For the experimental `cedar-entity-syntax` feature, added `--entities-format cedar` option to load
+  entity data in the human-readable Cedar syntax instead of JSON (#2478).
+
 ### Fixed
 
 - `format` no longer moves a comment on its own line to the end of the line before it when that line ends with a string
