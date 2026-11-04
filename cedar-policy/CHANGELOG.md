@@ -14,6 +14,14 @@ Starting with version 3.2.4, changes marked with a star (*) are _language breaki
 
 Cedar Language Version: TBD
 
+### Changed
+
+- `ValidatorSchema::to_json_schema` and `to_cedar_schema`, and the `link_schemas` FFI function, write a record
+  type used at two or more places once, as a common type `SharedType0`, `SharedType1`, ... in the empty
+  namespace. In the Cedar syntax an entity shape can't be a common type, so `to_cedar_schema` writes each shape
+  in place. Two such outputs can't be passed together to `from_schema_fragments`, which rejects the duplicate
+  common types.
+
 ### Fixed
 
 - The JSON schema format now accepts `{"type": "EntityOrCommon"}` with no `name` as a reference to a common
