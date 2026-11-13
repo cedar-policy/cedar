@@ -14,6 +14,11 @@ Starting with version 3.2.4, changes marked with a star (*) are _language breaki
 
 Cedar Language Version: TBD
 
+### Fixed
+
+- Parse errors for invalid record keys and `like` patterns preserve the expression's syntax in
+  the message and source span. For example, `principal like -1` shows `-1` (#1093).
+
 ## [4.16.0] - 2026-12-16
 
 Cedar Language Version: 4.7
