@@ -33,6 +33,8 @@ Cedar Language Version: TBD
   `{"Value": {"__extn": {"fn": "isIpv4", "args": []}}}`.
 - `Entities::is_ancestor_of` now returns `true` when both arguments are the same entity and that entity exists in the
   `Entities`, matching the semantics of `in` (#2805).
+- Parse errors for invalid record keys and `like` patterns preserve the expression's syntax in
+  the message and source span. For example, `principal like -1` shows `-1` (#1093).
 
 ## [4.16.0] - 2026-12-16
 
