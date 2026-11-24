@@ -26,6 +26,7 @@ use cedar_policy_core::batched_evaluator::{
 use cedar_policy_core::evaluator::{EvaluationError, RestrictedEvaluator};
 use cedar_policy_core::extensions::Extensions;
 use cedar_policy_core::tpe;
+use cedar_policy_core::tpe::value::{AttrState, PartialRecord};
 use itertools::Itertools;
 use ref_cast::RefCast;
 use smol_str::SmolStr;
@@ -99,9 +100,15 @@ impl PartialRequest {
                 ast::Context::Value(m) => Ok(m),
             })
             .transpose()?;
-        tpe::request::PartialRequest::new(principal.0, action.0, resource.0, context, &schema.0)
-            .map(Self)
-            .map_err(|e| PartialRequestCreationError::Validation(e.into()))
+        tpe::request::PartialRequest::new_with_concrete_context(
+            principal.0,
+            action.0,
+            resource.0,
+            context,
+            &schema.0,
+        )
+        .map(Self)
+        .map_err(|e| PartialRequestCreationError::Validation(e.into()))
     }
 }
 
@@ -109,9 +116,12 @@ impl PartialRequest {
 ///
 /// Intended for use with [`PolicySet::query_resource`].
 #[doc = include_str!("../../experimental_warning.md")]
-#[repr(transparent)]
-#[derive(Debug, Clone, RefCast)]
-pub struct ResourceQueryRequest(pub(crate) PartialRequest);
+#[derive(Debug, Clone)]
+pub struct ResourceQueryRequest {
+    request: PartialRequest,
+    /// Concrete context, returned by `to_request`.
+    context: Context,
+}
 
 impl ResourceQueryRequest {
     /// Construct a valid [`ResourceQueryRequest`] according to a [`Schema`]
@@ -126,10 +136,10 @@ impl ResourceQueryRequest {
             PartialEntityUid(principal.0.into()),
             action,
             PartialEntityUid::new(resource, None),
-            Some(context),
+            Some(context.clone()),
             schema,
         )
-        .map(Self)
+        .map(|request| Self { request, context })
     }
 
     fn principal(&self) -> EntityUid {
@@ -137,22 +147,7 @@ impl ResourceQueryRequest {
             clippy::unwrap_used,
             reason = "constructor requires concrete principal"
         )]
-        EntityUid(self.0 .0.principal().clone().try_into().unwrap())
-    }
-
-    fn context(&self) -> Context {
-        #[expect(clippy::unwrap_used, reason = "constructor requires concrete context")]
-        let context_attrs = self.0 .0.context_attrs().unwrap();
-        #[expect(
-            clippy::unwrap_used,
-            reason = "building context from BTreeMap iter, so no duplicates are possible"
-        )]
-        Context::from_pairs(
-            context_attrs
-                .iter()
-                .map(|(a, v)| (a.to_string(), RestrictedExpression(v.clone().into()))),
-        )
-        .unwrap()
+        EntityUid(self.request.0.principal().clone().try_into().unwrap())
     }
 
     /// Convert this to a [`Request`] by providing the resource [`EntityId`]
@@ -168,12 +163,12 @@ impl ResourceQueryRequest {
     ) -> Result<Request, RequestValidationError> {
         Request::new(
             self.principal(),
-            EntityUid(self.0 .0.action().clone()),
+            EntityUid(self.request.0.action().clone()),
             EntityUid::from_type_name_and_id(
-                EntityTypeName(self.0 .0.resource_type().clone()),
+                EntityTypeName(self.request.0.resource_type().clone()),
                 resource_id,
             ),
-            self.context(),
+            self.context.clone(),
             schema,
         )
     }
@@ -183,9 +178,12 @@ impl ResourceQueryRequest {
 ///
 /// Intended for use with [`PolicySet::query_principal`].
 #[doc = include_str!("../../experimental_warning.md")]
-#[repr(transparent)]
-#[derive(Debug, Clone, RefCast)]
-pub struct PrincipalQueryRequest(pub(crate) PartialRequest);
+#[derive(Debug, Clone)]
+pub struct PrincipalQueryRequest {
+    request: PartialRequest,
+    /// Concrete context, returned by `to_request`.
+    context: Context,
+}
 
 impl PrincipalQueryRequest {
     /// Construct a valid [`PrincipalQueryRequest`] according to a [`Schema`]
@@ -200,30 +198,15 @@ impl PrincipalQueryRequest {
             PartialEntityUid::new(principal, None),
             action,
             PartialEntityUid(resource.0.into()),
-            Some(context),
+            Some(context.clone()),
             schema,
         )
-        .map(Self)
+        .map(|request| Self { request, context })
     }
 
     fn resource(&self) -> EntityUid {
         #[expect(clippy::unwrap_used, reason = "constructor requires concrete resource")]
-        EntityUid(self.0 .0.resource().clone().try_into().unwrap())
-    }
-
-    fn context(&self) -> Context {
-        #[expect(clippy::unwrap_used, reason = "constructor requires concrete context")]
-        let context_attrs = self.0 .0.context_attrs().unwrap();
-        #[expect(
-            clippy::unwrap_used,
-            reason = "building context from BTreeMap iter, so no duplicates are possible"
-        )]
-        Context::from_pairs(
-            context_attrs
-                .iter()
-                .map(|(a, v)| (a.to_string(), RestrictedExpression(v.clone().into()))),
-        )
-        .unwrap()
+        EntityUid(self.request.0.resource().clone().try_into().unwrap())
     }
 
     /// Convert this to a [`Request`] by providing the principal [`EntityId`]
@@ -239,12 +222,12 @@ impl PrincipalQueryRequest {
     ) -> Result<Request, RequestValidationError> {
         Request::new(
             EntityUid::from_type_name_and_id(
-                EntityTypeName(self.0 .0.principal_type().clone()),
+                EntityTypeName(self.request.0.principal_type().clone()),
                 principal_id,
             ),
-            EntityUid(self.0 .0.action().clone()),
+            EntityUid(self.request.0.action().clone()),
             self.resource(),
-            self.context(),
+            self.context.clone(),
             schema,
         )
     }
@@ -294,11 +277,8 @@ impl ActionQueryRequest {
         })
     }
 
-    fn partial_request(
-        &self,
-        action: EntityUid,
-    ) -> Result<PartialRequest, cedar_policy_core::validator::RequestValidationError> {
-        tpe::request::PartialRequest::new(
+    fn partial_request(&self, action: EntityUid) -> Option<PartialRequest> {
+        tpe::request::PartialRequest::new_with_concrete_context(
             self.principal.0.clone(),
             action.0,
             self.resource.0.clone(),
@@ -306,6 +286,7 @@ impl ActionQueryRequest {
             &self.schema.0,
         )
         .map(PartialRequest)
+        .ok()
     }
 }
 
@@ -326,34 +307,23 @@ impl PartialEntity {
     ) -> Result<Self, PartialEntityError> {
         Ok(Self(tpe::entities::PartialEntity::new(
             uid.0,
-            attrs
-                .map(|ps| {
-                    ps.into_iter()
-                        .map(|(k, v)| {
-                            Ok((
-                                k,
-                                RestrictedEvaluator::new(Extensions::all_available())
-                                    .interpret(v.0.as_borrowed())?,
-                            ))
-                        })
-                        .collect::<Result<BTreeMap<_, _>, EvaluationError>>()
-                })
-                .transpose()?,
+            attrs.map(Self::concrete_attr_map_to_partial).transpose()?,
             ancestors.map(|s| s.into_iter().map(|e| e.0).collect()),
-            tags.map(|ps| {
-                ps.into_iter()
-                    .map(|(k, v)| {
-                        Ok((
-                            k,
-                            RestrictedEvaluator::new(Extensions::all_available())
-                                .interpret(v.0.as_borrowed())?,
-                        ))
-                    })
-                    .collect::<Result<BTreeMap<_, _>, EvaluationError>>()
-            })
-            .transpose()?,
+            tags.map(Self::concrete_attr_map_to_partial).transpose()?,
             &schema.0,
         )?))
+    }
+
+    /// Converts the concrete attributes (or tags) to a partial record. We have this for the moment
+    /// to keep the current public TPE API. Future change will update `PartialEntity::new` to take
+    /// partial attributes and tags.
+    fn concrete_attr_map_to_partial(
+        map: BTreeMap<SmolStr, RestrictedExpression>,
+    ) -> Result<PartialRecord, EvaluationError> {
+        let eval = RestrictedEvaluator::new(Extensions::all_available());
+        map.into_iter()
+            .map(|(k, v)| Ok((k, AttrState::Value(eval.interpret(v.0.as_borrowed())?))))
+            .collect()
     }
 }
 
@@ -783,19 +753,19 @@ impl PolicySet {
         // Ahead of entity validation.
         schema.0.check_complete().map_err(tpe_err::TpeError::from)?;
         let partial_entities = PartialEntities::from_concrete(entities.clone(), schema)?;
-        let tpe_response = self.tpe(&request.0, &partial_entities, schema)?;
+        let tpe_response = self.tpe(&request.request, &partial_entities, schema)?;
         let policies = tpe_response.policy_set();
         match tpe_response.decision() {
             Some(Decision::Allow) => Ok(entities
                 .iter()
-                .filter(|entity| entity.0.uid().entity_type() == request.0.0.resource_type())
+                .filter(|entity| entity.0.uid().entity_type() == request.request.0.resource_type())
                 .map(Entity::uid)
                 .collect_vec()
                 .into_iter()),
             Some(Decision::Deny) => Ok(vec![].into_iter()),
             None => Ok(entities
                 .iter()
-                .filter(|entity| entity.0.uid().entity_type() == request.0.0.resource_type())
+                .filter(|entity| entity.0.uid().entity_type() == request.request.0.resource_type())
                 .filter(|entity| {
                     #[expect(
                         clippy::unwrap_used, reason = "`to_request` cannot panic because we do not pass a schema. However, the correctness of the authorization
@@ -831,19 +801,19 @@ impl PolicySet {
         // Ahead of entity validation.
         schema.0.check_complete().map_err(tpe_err::TpeError::from)?;
         let partial_entities = PartialEntities::from_concrete(entities.clone(), schema)?;
-        let tpe_response = self.tpe(&request.0, &partial_entities, schema)?;
+        let tpe_response = self.tpe(&request.request, &partial_entities, schema)?;
         let policies = tpe_response.policy_set();
         match tpe_response.decision() {
             Some(Decision::Allow) => Ok(entities
                 .iter()
-                .filter(|entity| entity.0.uid().entity_type() == request.0.0.principal_type())
+                .filter(|entity| entity.0.uid().entity_type() == request.request.0.principal_type())
                 .map(Entity::uid)
                 .collect_vec()
                 .into_iter()),
             Some(Decision::Deny) => Ok(vec![].into_iter()),
             None => Ok(entities
                 .iter()
-                .filter(|entity| entity.0.uid().entity_type() == request.0.0.principal_type())
+                .filter(|entity| entity.0.uid().entity_type() == request.request.0.principal_type())
                 .filter(|entity| {
                     #[expect(
                         clippy::unwrap_used, reason = "`to_request` cannot panic because we do not pass a schema. However, the correctness of the authorization
@@ -959,7 +929,7 @@ impl PolicySet {
             // If we fail to construct a partial request, then the partial context is not valid for
             // the context type declared for this action. This action should never be authorized,
             // but with the same caveats about invalid requests.
-            if let Ok(partial_request) = request.partial_request(action.clone().into()) {
+            if let Some(partial_request) = request.partial_request(action.clone().into()) {
                 let decision = self
                     .tpe(&partial_request, entities, &request.schema)?
                     .decision();
@@ -982,7 +952,27 @@ mod tpe_tests {
     use cedar_policy_core::tpe::err::EntitiesError;
     use cool_asserts::assert_matches;
 
-    use crate::{PartialEntity, PartialEntityError, RestrictedExpression, Schema};
+    use crate::{
+        Context, PartialEntity, PartialEntityError, PartialEntityUid, PartialRequest,
+        PartialRequestCreationError, RequestValidationError, RestrictedExpression, Schema,
+    };
+
+    #[test]
+    fn undeclared_action_with_concrete_context() {
+        let schema = Schema::from_str("entity A;").unwrap();
+        assert_matches!(
+            PartialRequest::new(
+                PartialEntityUid::new("A".parse().unwrap(), None),
+                r#"Action::"nope""#.parse().unwrap(),
+                PartialEntityUid::new("A".parse().unwrap(), None),
+                Some(Context::empty()),
+                &schema,
+            ),
+            Err(PartialRequestCreationError::Validation(
+                RequestValidationError::UndeclaredAction(_)
+            ))
+        );
+    }
 
     #[test]
     fn entity_construction() {
@@ -1031,20 +1021,38 @@ mod tpe_tests {
             ),
             Err(PartialEntityError::Entities(EntitiesError::Validation(_)))
         );
+
+        assert_matches!(
+            PartialEntity::new(
+                r#"A::"foo""#.parse().unwrap(),
+                None,
+                Some(HashSet::from_iter([r#"B::"b""#.parse().unwrap()])),
+                Some(BTreeMap::from_iter([(
+                    "".into(),
+                    RestrictedExpression::from_str(r#"decimal("bogus")"#).unwrap()
+                )])),
+                &schema
+            ),
+            Err(PartialEntityError::Evaluation(_))
+        );
     }
 
     mod streaming_service {
         use std::{collections::BTreeMap, str::FromStr};
 
-        use cedar_policy_core::{authorizer::Decision, tpe::err::EntitiesError};
+        use cedar_policy_core::{
+            authorizer::Decision,
+            tpe::err::EntitiesError,
+            tpe::value::{AttrState, PartialRecord},
+        };
         use cool_asserts::assert_matches;
         use itertools::Itertools;
         use similar_asserts::assert_eq;
 
         use crate::{
             ActionConstraint, ActionQueryRequest, Context, Entities, EntityId, EntityUid,
-            PartialEntities, PartialEntity, PartialEntityError, PartialEntityUid, PartialRequest,
-            PolicySet, PrincipalConstraint, PrincipalQueryRequest, Request, ResourceConstraint,
+            PartialEntities, PartialEntity, PartialEntityUid, PartialRequest, PolicySet,
+            PrincipalConstraint, PrincipalQueryRequest, Request, ResourceConstraint,
             ResourceQueryRequest, RestrictedExpression, Schema,
         };
 
@@ -1092,7 +1100,13 @@ mod tpe_tests {
                     None,
                     &schema
                 ),
-                Err(PartialEntityError::Entities(EntitiesError::Validation(_)))
+                Ok(e) => assert_eq!(
+                    e.0.attrs(),
+                    Some(&PartialRecord::from_iter([
+                        ("isFree".into(), AttrState::Value(true.into())),
+                        ("isEarlyAccess".into(), AttrState::Value(false.into())),
+                    ]))
+                )
             );
 
             let e1 = PartialEntity::new(
@@ -2378,7 +2392,12 @@ when { principal in resource.admins };
             let mut loader = PartialEntityLoader;
             let result = pset.is_authorized_batched(&request, &schema, &mut loader, 10);
 
-            assert_matches!(result, Err(BatchedEvalError::PartialValueToValue(_)));
+            assert_matches!(
+                result,
+                Err(BatchedEvalError::Entities(
+                    cedar_policy_core::tpe::err::EntitiesError::PartialValueToValue(_)
+                ))
+            );
         }
 
         #[test]

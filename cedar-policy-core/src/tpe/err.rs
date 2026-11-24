@@ -23,7 +23,14 @@ use thiserror::Error;
 
 use crate::{
     ast::{Eid, EntityType, EntityUID, PartialValueToValueError},
-    entities::{conformance::err::EntitySchemaConformanceError, err::Duplicate},
+    entities::{
+        conformance::{
+            err::{AttrOrTag, EntitySchemaConformanceError},
+            TypecheckError,
+        },
+        err::Duplicate,
+        SchemaType,
+    },
     evaluator::{evaluation_errors::UnlinkedSlotError, EvaluationError},
     transitive_closure::TcError,
     validator::{IncompleteSchemaError, RequestValidationError, ValidationError},
@@ -65,6 +72,80 @@ pub enum EntityValidationError {
     #[error(transparent)]
     #[diagnostic(transparent)]
     MismatchedActionAncestors(#[from] MismatchedActionAncestorsError),
+    /// Error thrown when an attribute or tag stated as a partial record does not match the schema
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    PartialRecordTypeMismatch(#[from] EntityPartialRecordTypeMismatchError),
+}
+
+/// Error thrown when an entity attribute or tag stated as a partial record does not match the
+/// type the schema declares for it
+#[derive(Debug, Error, Diagnostic)]
+#[error("in {kind} `{key}` on `{uid}`, {err}")]
+#[diagnostic(forward(err))]
+pub struct EntityPartialRecordTypeMismatchError {
+    pub(crate) uid: EntityUID,
+    pub(crate) key: SmolStr,
+    pub(crate) kind: AttrOrTag,
+    pub(crate) err: PartialRecordTypeMismatchError,
+}
+
+/// Error thrown when a partial record does not match the record type expected for it
+#[derive(Debug, Error, Diagnostic)]
+#[error("type mismatch: partial record was expected to have type {expected}, but {reason}")]
+pub struct PartialRecordTypeMismatchError {
+    expected: Box<SchemaType>,
+    reason: PartialRecordTypeMismatchReason,
+}
+
+impl PartialRecordTypeMismatchError {
+    /// A partial record was given where the expected type is not a record type
+    pub(crate) fn not_a_record(expected: SchemaType) -> Self {
+        Self {
+            expected: Box::new(expected),
+            reason: PartialRecordTypeMismatchReason::NotARecord,
+        }
+    }
+
+    /// A partial record states that a required attribute is absent
+    pub(crate) fn absent_required_attr(expected: SchemaType, attr: SmolStr) -> Self {
+        Self {
+            expected: Box::new(expected),
+            reason: PartialRecordTypeMismatchReason::AbsentRequiredAttr(attr),
+        }
+    }
+
+    /// A partial record states an attribute the expected type does not declare
+    pub(crate) fn unexpected_attr(expected: SchemaType, attr: SmolStr) -> Self {
+        Self {
+            expected: Box::new(expected),
+            reason: PartialRecordTypeMismatchReason::UnexpectedAttr(attr),
+        }
+    }
+}
+
+#[derive(Debug, Error)]
+enum PartialRecordTypeMismatchReason {
+    #[error("that type is not a record type")]
+    NotARecord,
+    #[error("it states that the required attribute `{0}` is absent")]
+    AbsentRequiredAttr(SmolStr),
+    #[error("it states the undeclared attribute `{0}`")]
+    UnexpectedAttr(SmolStr),
+}
+
+/// Error thrown when a partial attribute state does not match its expected type
+#[derive(Debug, Error, Diagnostic)]
+#[non_exhaustive]
+pub enum PartialTypecheckError {
+    /// A known value does not match its expected type
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    Concrete(#[from] TypecheckError),
+    /// A partial record does not match its expected type
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    PartialRecord(#[from] PartialRecordTypeMismatchError),
 }
 
 /// Error thrown when an action's ancestors do not match the schema
@@ -387,6 +468,34 @@ pub struct InconsistentResourceEidError {
 pub struct InconsistentActionError {
     pub(super) partial: EntityUID,
     pub(super) concrete: EntityUID,
+}
+
+/// Error thrown when a [`crate::tpe::request::PartialRequest`] does not conform to the schema
+#[derive(Debug, Error, Diagnostic)]
+pub enum PartialRequestValidationError {
+    /// The principal, action, resource, or an entity in the context is not valid
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    Concrete(#[from] RequestValidationError),
+    /// The partial context does not match the action's context type
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    InvalidContext(#[from] InvalidPartialContextError),
+}
+
+/// Error thrown when a partial context does not match the action's context type
+#[derive(Debug, Error, Diagnostic)]
+#[error("context is not valid for `{action}`: {err}")]
+pub struct InvalidPartialContextError {
+    pub(crate) action: EntityUID,
+    pub(crate) err: PartialTypecheckError,
+}
+
+impl InvalidPartialContextError {
+    /// The action the context is not valid for
+    pub fn action(&self) -> &EntityUID {
+        &self.action
+    }
 }
 
 /// Error thrown during reauthorization
