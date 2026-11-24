@@ -15,26 +15,25 @@
  */
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::Arc;
 
-use cedar_policy_core::ast::{self, Value};
+use cedar_policy_core::ast;
 use cedar_policy_core::authorizer::Decision;
 use cedar_policy_core::batched_evaluator::is_authorized_batched;
 use cedar_policy_core::batched_evaluator::{
     err::BatchedEvalError, EntityLoader as EntityLoaderInternal,
 };
-use cedar_policy_core::evaluator::{EvaluationError, RestrictedEvaluator};
+use cedar_policy_core::evaluator::RestrictedEvaluator;
 use cedar_policy_core::extensions::Extensions;
 use cedar_policy_core::tpe;
-use cedar_policy_core::tpe::value::{AttrState, PartialRecord};
+use cedar_policy_core::tpe::value::AttrState;
 use itertools::Itertools;
 use ref_cast::RefCast;
 use smol_str::SmolStr;
 
 use crate::{
     api, tpe_err, Authorizer, Context, Entities, Entity, EntityId, EntityTypeName, EntityUid,
-    PartialEntityError, PartialRequestCreationError, PermissionQueryError, Policy, PolicyId,
-    PolicySet, Request, RequestValidationError, RestrictedExpression, Schema,
+    EvaluationError, PartialEntityError, PartialRequestCreationError, PermissionQueryError, Policy,
+    PolicyId, PolicySet, Request, RequestValidationError, RestrictedExpression, Schema,
     TpeReauthorizationError,
 };
 
@@ -69,8 +68,8 @@ impl PartialEntityUid {
 }
 
 /// A partial [`Request`]
-/// Its principal/resource types and action must be known and its context
-/// must either be fully known or unknown
+/// Its principal/resource types and action must be known. Its principal and resource ids, and
+/// any part of its context, may be unknown.
 #[doc = include_str!("../../experimental_warning.md")]
 #[repr(transparent)]
 #[derive(Debug, Clone, RefCast)]
@@ -83,32 +82,81 @@ impl AsRef<tpe::request::PartialRequest> for PartialRequest {
     }
 }
 
+/// Partial information about a request's context.
+#[doc = include_str!("../../experimental_warning.md")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartialContext(Option<cedar_policy_core::tpe::value::PartialRecord>);
+
+impl PartialContext {
+    /// A context about which nothing is known
+    pub fn unknown() -> Self {
+        Self(None)
+    }
+
+    /// A fully known context.
+    pub fn from_concrete(
+        context: &Context,
+        action: &EntityUid,
+        schema: &Schema,
+    ) -> Result<Self, PartialRequestCreationError> {
+        match &context.0 {
+            ast::Context::RestrictedResidual(_) => {
+                Err(PartialRequestCreationError::ContextContainsUnknowns)
+            }
+            ast::Context::Value(concrete) => Ok(Self(Some(
+                cedar_policy_core::tpe::value::PartialRecord::concrete_context_for_action(
+                    concrete,
+                    action.as_ref(),
+                    schema.as_ref(),
+                ),
+            ))),
+        }
+    }
+
+    /// Construct a context for a partial record
+    ///
+    /// The context is validated against the action's context type when it is used to construct a
+    /// [`PartialRequest`].
+    pub fn from_partial_record(record: PartialRecord) -> Result<Self, EvaluationError> {
+        Ok(Self(Some(record.into_internal()?)))
+    }
+
+    /// Parse a partial context from JSON
+    pub fn from_json_value(
+        context: serde_json::Value,
+        action: &EntityUid,
+        schema: &Schema,
+    ) -> Result<Self, tpe_err::JsonDeserializationError> {
+        tpe::entities::json::parse_context_json(context, action.as_ref(), schema.as_ref())
+            .map(|record| Self(Some(record)))
+    }
+
+    /// Serialize to the JSON that [`PartialContext::from_json_value`] reads for `action`, or `None`
+    /// if nothing is known about the context.
+    pub fn to_json_value(
+        &self,
+        action: &EntityUid,
+        schema: &Schema,
+    ) -> Result<Option<serde_json::Value>, tpe_err::EntitiesError> {
+        self.0
+            .as_ref()
+            .map(|r| tpe::entities::json::context_to_json(r, action.as_ref(), schema.as_ref()))
+            .transpose()
+    }
+}
+
 impl PartialRequest {
     /// Construct a valid [`PartialRequest`] according to a [`Schema`]
     pub fn new(
         principal: PartialEntityUid,
         action: EntityUid,
         resource: PartialEntityUid,
-        context: Option<Context>,
+        context: PartialContext,
         schema: &Schema,
     ) -> Result<Self, PartialRequestCreationError> {
-        let context = context
-            .map(|c| match c.0 {
-                ast::Context::RestrictedResidual(_) => {
-                    Err(PartialRequestCreationError::ContextContainsUnknowns)
-                }
-                ast::Context::Value(m) => Ok(m),
-            })
-            .transpose()?;
-        tpe::request::PartialRequest::new_with_concrete_context(
-            principal.0,
-            action.0,
-            resource.0,
-            context,
-            &schema.0,
-        )
-        .map(Self)
-        .map_err(|e| PartialRequestCreationError::Validation(e.into()))
+        tpe::request::PartialRequest::new(principal.0, action.0, resource.0, context.0, &schema.0)
+            .map(Self)
+            .map_err(PartialRequestCreationError::from)
     }
 }
 
@@ -132,11 +180,12 @@ impl ResourceQueryRequest {
         context: Context,
         schema: &Schema,
     ) -> Result<Self, PartialRequestCreationError> {
+        let partial_context = PartialContext::from_concrete(&context, &action, schema)?;
         PartialRequest::new(
             PartialEntityUid(principal.0.into()),
             action,
             PartialEntityUid::new(resource, None),
-            Some(context.clone()),
+            partial_context,
             schema,
         )
         .map(|request| Self { request, context })
@@ -194,11 +243,12 @@ impl PrincipalQueryRequest {
         context: Context,
         schema: &Schema,
     ) -> Result<Self, PartialRequestCreationError> {
+        let partial_context = PartialContext::from_concrete(&context, &action, schema)?;
         PartialRequest::new(
             PartialEntityUid::new(principal, None),
             action,
             PartialEntityUid(resource.0.into()),
-            Some(context.clone()),
+            partial_context,
             schema,
         )
         .map(|request| Self { request, context })
@@ -242,7 +292,7 @@ impl PrincipalQueryRequest {
 pub struct ActionQueryRequest {
     principal: PartialEntityUid,
     resource: PartialEntityUid,
-    context: Option<Arc<BTreeMap<SmolStr, Value>>>,
+    context: Option<Context>,
     schema: Schema,
 }
 
@@ -261,14 +311,9 @@ impl ActionQueryRequest {
         context: Option<Context>,
         schema: Schema,
     ) -> Result<Self, PartialRequestCreationError> {
-        let context = context
-            .map(|c| match c.0 {
-                ast::Context::RestrictedResidual(_) => {
-                    Err(PartialRequestCreationError::ContextContainsUnknowns)
-                }
-                ast::Context::Value(m) => Ok(m),
-            })
-            .transpose()?;
+        if matches!(&context, Some(c) if matches!(&c.0, ast::Context::RestrictedResidual(_))) {
+            return Err(PartialRequestCreationError::ContextContainsUnknowns);
+        }
         Ok(Self {
             principal,
             resource,
@@ -278,15 +323,104 @@ impl ActionQueryRequest {
     }
 
     fn partial_request(&self, action: EntityUid) -> Option<PartialRequest> {
-        tpe::request::PartialRequest::new_with_concrete_context(
-            self.principal.0.clone(),
-            action.0,
-            self.resource.0.clone(),
-            self.context.clone(),
-            &self.schema.0,
+        let context = match &self.context {
+            Some(context) => PartialContext::from_concrete(context, &action, &self.schema).ok()?,
+            None => PartialContext::unknown(),
+        };
+        PartialRequest::new(
+            self.principal.clone(),
+            action,
+            self.resource.clone(),
+            context,
+            &self.schema,
         )
-        .map(PartialRequest)
         .ok()
+    }
+}
+
+/// What is known about an attribute or tag of a [`PartialEntity`], or field of a [`PartialContext`].
+#[doc = include_str!("../../experimental_warning.md")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PartialAttribute {
+    /// The attribute exists and has this value.
+    Value(RestrictedExpression),
+    /// The attribute exists and is a record whose attributes may individually have partial information.
+    Record(PartialRecord),
+    /// The attribute exists, but its value is unknown.
+    Present,
+    /// The attribute is known not to exist.
+    Absent,
+    /// Nothing is known about the attribute.
+    Unknown,
+}
+
+impl PartialAttribute {
+    /// An attribute with a known concrete value.
+    pub fn value(value: impl Into<RestrictedExpression>) -> Self {
+        Self::Value(value.into())
+    }
+
+    /// An attribute whose value is a record with per-attribute partial information.
+    pub fn record(attrs: impl IntoIterator<Item = (impl Into<String>, Self)>) -> Self {
+        Self::Record(PartialRecord::new(attrs))
+    }
+
+    fn into_internal(self, eval: &RestrictedEvaluator<'_>) -> Result<AttrState, EvaluationError> {
+        match self {
+            Self::Value(e) => Ok(AttrState::Value(eval.interpret(e.0.as_borrowed())?)),
+            Self::Record(r) => r.evaluate(eval).map(AttrState::PartialRecord),
+            Self::Present => Ok(AttrState::Present),
+            Self::Absent => Ok(AttrState::Absent),
+            Self::Unknown => Ok(AttrState::Unknown),
+        }
+    }
+}
+
+impl From<RestrictedExpression> for PartialAttribute {
+    fn from(value: RestrictedExpression) -> Self {
+        Self::Value(value)
+    }
+}
+
+/// A record whose attributes are individually known, unknown, or absent.
+///
+/// An attribute not present is implicitly `unknown`
+#[doc = include_str!("../../experimental_warning.md")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartialRecord(BTreeMap<SmolStr, PartialAttribute>);
+
+impl PartialRecord {
+    /// Construct a [`PartialRecord`] from attributes
+    pub fn new(attrs: impl IntoIterator<Item = (impl Into<String>, PartialAttribute)>) -> Self {
+        Self(
+            attrs
+                .into_iter()
+                .map(|(k, v)| (SmolStr::from(k.into()), v))
+                .collect(),
+        )
+    }
+
+    /// The attributes this record states
+    ///
+    /// Any attribute this does not list is implicitly [`PartialAttribute::Unknown`].
+    pub fn attrs(&self) -> impl Iterator<Item = (&str, &PartialAttribute)> {
+        self.0.iter().map(|(k, v)| (k.as_str(), v))
+    }
+
+    fn into_internal(
+        self,
+    ) -> Result<cedar_policy_core::tpe::value::PartialRecord, EvaluationError> {
+        self.evaluate(&RestrictedEvaluator::new(Extensions::all_available()))
+    }
+
+    fn evaluate(
+        self,
+        eval: &RestrictedEvaluator<'_>,
+    ) -> Result<cedar_policy_core::tpe::value::PartialRecord, EvaluationError> {
+        self.0
+            .into_iter()
+            .map(|(k, v)| Ok((k, v.into_internal(eval)?)))
+            .collect()
     }
 }
 
@@ -300,30 +434,18 @@ impl PartialEntity {
     /// Construct a [`PartialEntity`]
     pub fn new(
         uid: EntityUid,
-        attrs: Option<BTreeMap<SmolStr, RestrictedExpression>>,
+        attrs: Option<PartialRecord>,
         ancestors: Option<HashSet<EntityUid>>,
-        tags: Option<BTreeMap<SmolStr, RestrictedExpression>>,
+        tags: Option<PartialRecord>,
         schema: &Schema,
     ) -> Result<Self, PartialEntityError> {
         Ok(Self(tpe::entities::PartialEntity::new(
             uid.0,
-            attrs.map(Self::concrete_attr_map_to_partial).transpose()?,
+            attrs.map(PartialRecord::into_internal).transpose()?,
             ancestors.map(|s| s.into_iter().map(|e| e.0).collect()),
-            tags.map(Self::concrete_attr_map_to_partial).transpose()?,
+            tags.map(PartialRecord::into_internal).transpose()?,
             &schema.0,
         )?))
-    }
-
-    /// Converts the concrete attributes (or tags) to a partial record. We have this for the moment
-    /// to keep the current public TPE API. Future change will update `PartialEntity::new` to take
-    /// partial attributes and tags.
-    fn concrete_attr_map_to_partial(
-        map: BTreeMap<SmolStr, RestrictedExpression>,
-    ) -> Result<PartialRecord, EvaluationError> {
-        let eval = RestrictedEvaluator::new(Extensions::all_available());
-        map.into_iter()
-            .map(|(k, v)| Ok((k, AttrState::Value(eval.interpret(v.0.as_borrowed())?))))
-            .collect()
     }
 }
 
@@ -341,14 +463,53 @@ impl AsRef<tpe::entities::PartialEntities> for PartialEntities {
 }
 
 impl PartialEntities {
-    /// Construct [`PartialEntities`] from a JSON value
-    /// The `parent`, `attrs`, `tags` field must be either fully known or
-    /// unknown. And parent entities cannot have unknown parents.
+    /// Construct [`PartialEntities`] from JSON.
+    ///
+    /// This function accepts the concrete entity format, extended to allow any
+    /// attribute or tag to instead be given a `partial` marker stating what is
+    /// known about it.
+    ///
+    /// ```json
+    /// {
+    ///   "uid": { "type": "User", "id": "alice" },
+    ///   "attrs": {
+    ///     "name": "Alice",
+    ///     "nickname": { "__extn": { "fn": "partial", "arg": "absent" } },
+    ///     "email": { "__extn": { "fn": "partial", "arg": "present" } },
+    ///     "meta": { "a": 1, "b": { "__extn": { "fn": "partial", "arg": "present" } } }
+    ///   },
+    ///   "parents": [],
+    ///   "tags": { "role": { "__extn": { "fn": "partial", "arg": "present" } } }
+    /// }
+    /// ```
+    ///
+    /// The `arg` of a marker is `"present"`, `"absent"`, or `"unknown"`. `partial` is not an
+    /// extension function, so attempting to parse this as concrete entity JSON would be an error,
+    /// _unless_ the declared type is a record with an `__extn` attribute. This would be ambiguous
+    /// and could lead to surprising interpretations of the data, so a marker at such a position is
+    /// rejected.
+    ///
+    /// Concrete entity JSON is accepted with a compatible interpretation, but it may not represent
+    /// a fully concrete partial entity. Any attribute or tag it omits is implicitly unknown rather
+    /// than absent. Partial entity JSON must explicitly mark these as `"absent"`.
     pub fn from_json_value(
         value: serde_json::Value,
         schema: &Schema,
     ) -> Result<Self, tpe_err::EntitiesError> {
         tpe::entities::PartialEntities::from_json_value(value, &schema.0).map(Self)
+    }
+
+    /// Construct [`PartialEntities`] from a string of JSON
+    pub fn from_json_str(json: &str, schema: &Schema) -> Result<Self, tpe_err::EntitiesError> {
+        tpe::entities::PartialEntities::from_json_str(json, &schema.0).map(Self)
+    }
+
+    /// Serialize to the JSON that [`PartialEntities::from_json_value`] reads
+    pub fn to_json_value(
+        &self,
+        schema: &Schema,
+    ) -> Result<serde_json::Value, tpe_err::EntitiesError> {
+        self.0.to_json_value(&schema.0)
     }
 
     /// Construct [`PartialEntities`] given a fully concrete [`Entities`]
@@ -944,28 +1105,31 @@ impl PolicySet {
 
 #[cfg(test)]
 mod tpe_tests {
-    use std::{
-        collections::{BTreeMap, HashSet},
-        str::FromStr,
-    };
+    use std::collections::HashSet;
+    use std::str::FromStr;
 
-    use cedar_policy_core::tpe::err::EntitiesError;
+    use cedar_policy_core::entities::conformance::err::EntitySchemaConformanceError;
+    use cedar_policy_core::tpe::err::{EntitiesError, EntityValidationError};
     use cool_asserts::assert_matches;
+    use rstest::rstest;
 
     use crate::{
-        Context, PartialEntity, PartialEntityError, PartialEntityUid, PartialRequest,
-        PartialRequestCreationError, RequestValidationError, RestrictedExpression, Schema,
+        Context, PartialContext, PartialEntity, PartialEntityError, PartialEntityUid,
+        PartialRecord, PartialRequest, PartialRequestCreationError, RequestValidationError,
+        RestrictedExpression, Schema,
     };
 
     #[test]
     fn undeclared_action_with_concrete_context() {
         let schema = Schema::from_str("entity A;").unwrap();
+        let action = r#"Action::"nope""#.parse().unwrap();
+        let context = PartialContext::from_concrete(&Context::empty(), &action, &schema).unwrap();
         assert_matches!(
             PartialRequest::new(
                 PartialEntityUid::new("A".parse().unwrap(), None),
-                r#"Action::"nope""#.parse().unwrap(),
+                action,
                 PartialEntityUid::new("A".parse().unwrap(), None),
-                Some(Context::empty()),
+                context,
                 &schema,
             ),
             Err(PartialRequestCreationError::Validation(
@@ -974,8 +1138,40 @@ mod tpe_tests {
         );
     }
 
-    #[test]
-    fn entity_construction() {
+    #[rstest]
+    #[case::valid(r#"B::"b""#, RestrictedExpression::new_long(1), |r| assert_matches!(r, Ok(_)))]
+    #[case::undeclared_parent_type(
+        r#"C::"c""#,
+        RestrictedExpression::new_long(1),
+        |r| assert_matches!(
+            r,
+            Err(PartialEntityError::Entities(EntitiesError::Validation(
+                EntityValidationError::Concrete(
+                    EntitySchemaConformanceError::InvalidAncestorType(_)
+                )
+            )))
+        )
+    )]
+    #[case::tag_wrong_type(
+        r#"B::"b""#,
+        RestrictedExpression::new_bool(true),
+        |r| assert_matches!(
+            r,
+            Err(PartialEntityError::Entities(EntitiesError::Validation(
+                EntityValidationError::Concrete(EntitySchemaConformanceError::TypeMismatch(_))
+            )))
+        )
+    )]
+    #[case::tag_evaluation_error(
+        r#"B::"b""#,
+        RestrictedExpression::from_str(r#"decimal("bogus")"#).unwrap(),
+        |r| assert_matches!(r, Err(PartialEntityError::Evaluation(_)))
+    )]
+    fn entity_construction(
+        #[case] parent: &str,
+        #[case] tag: RestrictedExpression,
+        #[case] check: fn(Result<PartialEntity, PartialEntityError>),
+    ) {
         let schema = Schema::from_str(
             r"
             entity A in B tags Long;
@@ -983,67 +1179,20 @@ mod tpe_tests {
         ",
         )
         .unwrap();
-        PartialEntity::new(
+        check(PartialEntity::new(
             r#"A::"foo""#.parse().unwrap(),
             None,
-            Some(HashSet::from_iter([r#"B::"b""#.parse().unwrap()])),
-            Some(BTreeMap::from_iter([(
-                "".into(),
-                RestrictedExpression::new_long(1),
-            )])),
+            Some(HashSet::from_iter([parent.parse().unwrap()])),
+            Some(PartialRecord::new([("", tag.into())])),
             &schema,
-        )
-        .unwrap();
-        assert_matches!(
-            PartialEntity::new(
-                r#"A::"foo""#.parse().unwrap(),
-                None,
-                Some(HashSet::from_iter([r#"C::"c""#.parse().unwrap()])),
-                Some(BTreeMap::from_iter([(
-                    "".into(),
-                    RestrictedExpression::new_long(1)
-                )])),
-                &schema
-            ),
-            Err(PartialEntityError::Entities(EntitiesError::Validation(_)))
-        );
-
-        assert_matches!(
-            PartialEntity::new(
-                r#"A::"foo""#.parse().unwrap(),
-                None,
-                Some(HashSet::from_iter([r#"B::"b""#.parse().unwrap()])),
-                Some(BTreeMap::from_iter([(
-                    "".into(),
-                    RestrictedExpression::new_bool(true)
-                )])),
-                &schema
-            ),
-            Err(PartialEntityError::Entities(EntitiesError::Validation(_)))
-        );
-
-        assert_matches!(
-            PartialEntity::new(
-                r#"A::"foo""#.parse().unwrap(),
-                None,
-                Some(HashSet::from_iter([r#"B::"b""#.parse().unwrap()])),
-                Some(BTreeMap::from_iter([(
-                    "".into(),
-                    RestrictedExpression::from_str(r#"decimal("bogus")"#).unwrap()
-                )])),
-                &schema
-            ),
-            Err(PartialEntityError::Evaluation(_))
-        );
+        ));
     }
 
     mod streaming_service {
-        use std::{collections::BTreeMap, str::FromStr};
+        use std::str::FromStr;
 
         use cedar_policy_core::{
-            authorizer::Decision,
-            tpe::err::EntitiesError,
-            tpe::value::{AttrState, PartialRecord},
+            authorizer::Decision, tpe::err::EntitiesError, tpe::value::AttrState,
         };
         use cool_asserts::assert_matches;
         use itertools::Itertools;
@@ -1051,9 +1200,9 @@ mod tpe_tests {
 
         use crate::{
             ActionConstraint, ActionQueryRequest, Context, Entities, EntityId, EntityUid,
-            PartialEntities, PartialEntity, PartialEntityUid, PartialRequest, PolicySet,
-            PrincipalConstraint, PrincipalQueryRequest, Request, ResourceConstraint,
-            ResourceQueryRequest, RestrictedExpression, Schema,
+            PartialContext, PartialEntities, PartialEntity, PartialEntityUid, PartialRecord,
+            PartialRequest, PolicySet, PrincipalConstraint, PrincipalQueryRequest, Request,
+            ResourceConstraint, ResourceQueryRequest, RestrictedExpression, Schema,
         };
 
         #[test]
@@ -1069,15 +1218,15 @@ mod tpe_tests {
             .unwrap();
             PartialEntity::new(
                 r#"Show::"foo""#.parse().unwrap(),
-                Some(BTreeMap::from_iter([
-                    ("isFree".into(), RestrictedExpression::new_bool(true)),
+                Some(PartialRecord::new([
+                    ("isFree", RestrictedExpression::new_bool(true).into()),
                     (
-                        "releaseDate".into(),
-                        RestrictedExpression::new_datetime("2025-01-01"),
+                        "releaseDate",
+                        RestrictedExpression::new_datetime("2025-01-01").into(),
                     ),
                     (
-                        "isEarlyAccess".into(),
-                        RestrictedExpression::new_bool(false),
+                        "isEarlyAccess",
+                        RestrictedExpression::new_bool(false).into(),
                     ),
                 ])),
                 None,
@@ -1089,11 +1238,11 @@ mod tpe_tests {
             assert_matches!(
                 PartialEntity::new(
                     r#"Show::"foo""#.parse().unwrap(),
-                    Some(BTreeMap::from_iter([
-                        ("isFree".into(), RestrictedExpression::new_bool(true)),
+                    Some(PartialRecord::new([
+                        ("isFree", RestrictedExpression::new_bool(true).into()),
                         (
-                            "isEarlyAccess".into(),
-                            RestrictedExpression::new_bool(false)
+                            "isEarlyAccess",
+                            RestrictedExpression::new_bool(false).into()
                         ),
                     ])),
                     None,
@@ -1102,7 +1251,7 @@ mod tpe_tests {
                 ),
                 Ok(e) => assert_eq!(
                     e.0.attrs(),
-                    Some(&PartialRecord::from_iter([
+                    Some(&cedar_policy_core::tpe::value::PartialRecord::from_iter([
                         ("isFree".into(), AttrState::Value(true.into())),
                         ("isEarlyAccess".into(), AttrState::Value(false.into())),
                     ]))
@@ -1111,15 +1260,15 @@ mod tpe_tests {
 
             let e1 = PartialEntity::new(
                 r#"Show::"foo""#.parse().unwrap(),
-                Some(BTreeMap::from_iter([
-                    ("isFree".into(), RestrictedExpression::new_bool(true)),
+                Some(PartialRecord::new([
+                    ("isFree", RestrictedExpression::new_bool(true).into()),
                     (
-                        "releaseDate".into(),
-                        RestrictedExpression::new_datetime("2025-01-01"),
+                        "releaseDate",
+                        RestrictedExpression::new_datetime("2025-01-01").into(),
                     ),
                     (
-                        "isEarlyAccess".into(),
-                        RestrictedExpression::new_bool(false),
+                        "isEarlyAccess",
+                        RestrictedExpression::new_bool(false).into(),
                     ),
                 ])),
                 None,
@@ -1138,13 +1287,13 @@ mod tpe_tests {
             PartialEntities::from_partial_entities([e1.clone(), e2.clone()], &schema).unwrap();
             let e3 = PartialEntity::new(
                 r#"Show::"foo""#.parse().unwrap(),
-                Some(BTreeMap::from_iter([
-                    ("isFree".into(), RestrictedExpression::new_bool(true)),
+                Some(PartialRecord::new([
+                    ("isFree", RestrictedExpression::new_bool(true).into()),
                     (
-                        "releaseDate".into(),
-                        RestrictedExpression::new_datetime("2025-01-01"),
+                        "releaseDate",
+                        RestrictedExpression::new_datetime("2025-01-01").into(),
                     ),
-                    ("isEarlyAccess".into(), RestrictedExpression::new_bool(true)),
+                    ("isEarlyAccess", RestrictedExpression::new_bool(true).into()),
                 ])),
                 None,
                 None,
@@ -1441,8 +1590,8 @@ unless
                 PartialEntityUid::from_concrete(r#"Subscriber::"Alice""#.parse().unwrap()),
                 r#"Action::"watch""#.parse().unwrap(),
                 PartialEntityUid::new("Movie".parse().unwrap(), None),
-                Some(
-                    Context::from_pairs([(
+                PartialContext::from_concrete(
+                    &Context::from_pairs([(
                         "now".into(),
                         RestrictedExpression::new_record([
                             (
@@ -1458,7 +1607,10 @@ unless
                         .unwrap(),
                     )])
                     .unwrap(),
-                ),
+                    &r#"Action::"watch""#.parse().unwrap(),
+                    &schema,
+                )
+                .unwrap(),
                 &schema,
             )
             .unwrap();
@@ -1563,8 +1715,8 @@ unless
                 r#"Action::"watch""#.parse().unwrap(),
                 // Unknown resource of type `Movie`.
                 PartialEntityUid::new("Movie".parse().unwrap(), None),
-                Some(
-                    Context::from_pairs([(
+                PartialContext::from_concrete(
+                    &Context::from_pairs([(
                         "now".into(),
                         RestrictedExpression::new_record([
                             (
@@ -1580,7 +1732,10 @@ unless
                         .unwrap(),
                     )])
                     .unwrap(),
-                ),
+                    &r#"Action::"watch""#.parse().unwrap(),
+                    &schema,
+                )
+                .unwrap(),
                 &schema,
             )
             .unwrap();
@@ -2427,8 +2582,8 @@ when { principal in resource.admins };
         use itertools::Itertools;
 
         use crate::{
-            Context, Entities, PartialEntities, PartialEntityUid, PartialRequest, PolicyId,
-            PolicySet, PrincipalQueryRequest, ResourceQueryRequest, Schema,
+            Context, Entities, PartialContext, PartialEntities, PartialEntityUid, PartialRequest,
+            PolicyId, PolicySet, PrincipalQueryRequest, ResourceQueryRequest, Schema,
         };
         use std::str::FromStr;
 
@@ -2456,7 +2611,7 @@ when { principal in resource.admins };
                 PartialEntityUid::new("P".parse().unwrap(), None),
                 r#"Action::"A""#.parse().unwrap(),
                 PartialEntityUid::new("R".parse().unwrap(), None),
-                None,
+                PartialContext::unknown(),
                 &schema,
             )
             .unwrap();
@@ -2521,7 +2676,7 @@ when { principal in resource.admins };
                 PartialEntityUid::new("P".parse().unwrap(), None),
                 r#"Action::"A""#.parse().unwrap(),
                 PartialEntityUid::new("R".parse().unwrap(), None),
-                None,
+                PartialContext::unknown(),
                 &schema,
             )
             .unwrap();
@@ -2590,7 +2745,7 @@ when { principal in resource.admins };
                 PartialEntityUid::new("P".parse().unwrap(), None),
                 r#"Action::"A""#.parse().unwrap(),
                 PartialEntityUid::new("R".parse().unwrap(), None),
-                None,
+                PartialContext::unknown(),
                 &schema,
             )
             .unwrap();
@@ -2664,7 +2819,7 @@ when { principal in resource.admins };
                 PartialEntityUid::new("P".parse().unwrap(), None),
                 r#"Action::"A""#.parse().unwrap(),
                 PartialEntityUid::new("R".parse().unwrap(), None),
-                None,
+                PartialContext::unknown(),
                 &schema,
             )
             .unwrap();
@@ -2728,7 +2883,8 @@ when { principal in resource.admins };
         use cedar_policy_core::authorizer::Decision;
 
         use crate::{
-            PartialEntities, PartialEntityUid, PartialRequest, PolicyId, PolicySet, Schema,
+            PartialContext, PartialEntities, PartialEntityUid, PartialRequest, PolicyId, PolicySet,
+            Schema,
         };
 
         #[test]
@@ -2741,7 +2897,7 @@ when { principal in resource.admins };
                 PartialEntityUid::new("P".parse().unwrap(), None),
                 r#"Action::"A""#.parse().unwrap(),
                 PartialEntityUid::new("R".parse().unwrap(), None),
-                None,
+                PartialContext::unknown(),
                 &schema,
             )
             .unwrap();
@@ -3184,7 +3340,7 @@ when { principal in resource.admins };
             crate::PartialEntityUid::from_concrete(r#"User::"u1""#.parse().unwrap()),
             r#"Action::"RevealCredentials""#.parse().unwrap(),
             crate::PartialEntityUid::from_concrete(r#"Account::"a1""#.parse().unwrap()),
-            None,
+            crate::PartialContext::unknown(),
             &schema,
         )
         .unwrap();
@@ -3234,8 +3390,8 @@ when { principal in resource.admins };
         use std::{collections::HashMap, str::FromStr};
 
         use crate::{
-            pst, Decision, EntityUid, PartialEntities, PartialEntityUid, PartialRequest, Policy,
-            PolicyId, PolicySet, Schema, SlotId, Template,
+            pst, Decision, EntityUid, PartialContext, PartialEntities, PartialEntityUid,
+            PartialRequest, Policy, PolicyId, PolicySet, Schema, SlotId, Template,
         };
 
         fn schema() -> Schema {
@@ -3267,7 +3423,7 @@ when { principal in resource.admins };
                 PartialEntityUid::from_concrete(r#"User::"alice""#.parse().unwrap()),
                 r#"Action::"view""#.parse().unwrap(),
                 PartialEntityUid::new("Photo".parse().unwrap(), None),
-                None,
+                PartialContext::unknown(),
                 &schema(),
             )
             .unwrap()
@@ -3457,6 +3613,232 @@ when { principal in resource.admins };
             assert_matches!(
                 PolicySet::new().query_action(&request, &entities).err(),
                 Some(PermissionQueryError::TPE(TpeError::IncompleteSchema(_)))
+            );
+        }
+    }
+
+    /// Partial attribute and context information, given in JSON (with `partial` markers) or
+    /// through the builder API.
+    mod partial_attributes {
+        use crate::{
+            Decision, EntityUid, PartialAttribute, PartialContext, PartialEntities, PartialEntity,
+            PartialEntityError, PartialEntityUid, PartialRecord, PartialRequest, PolicySet,
+            RestrictedExpression, Schema,
+        };
+        use cedar_policy_core::entities::conformance::err::EntitySchemaConformanceError;
+        use cedar_policy_core::tpe::err::{EntitiesError, EntityValidationError};
+        use cool_asserts::assert_matches;
+        use rstest::rstest;
+        use serde_json::json;
+        use std::str::FromStr;
+
+        #[track_caller]
+        fn schema() -> Schema {
+            Schema::from_str(
+                r"entity User { name: String, nickname?: String, meta: { level: Long, note?: String } };
+                   entity Doc;
+                   entity E { s?: String };
+                   action read appliesTo { principal: User, resource: Doc, context: { mfa?: Bool } };",
+            )
+            .unwrap()
+        }
+
+        #[track_caller]
+        fn action() -> EntityUid {
+            r#"Action::"read""#.parse().unwrap()
+        }
+
+        /// The decision of `permit(principal, action, resource) when { <cond> };` for
+        /// `User::"alice"` reading an unknown `Doc`
+        #[track_caller]
+        fn decide(
+            entities: &PartialEntities,
+            context: PartialContext,
+            cond: &str,
+        ) -> Option<Decision> {
+            let schema = schema();
+            let req = PartialRequest::new(
+                PartialEntityUid::from_concrete(r#"User::"alice""#.parse().unwrap()),
+                action(),
+                PartialEntityUid::new("Doc".parse().unwrap(), None),
+                context,
+                &schema,
+            )
+            .unwrap();
+            let policies = PolicySet::from_str(&format!(
+                "permit(principal, action, resource) when {{ {cond} }};"
+            ))
+            .unwrap();
+            policies.tpe(&req, entities, &schema).unwrap().decision()
+        }
+
+        fn marker(state: &str) -> serde_json::Value {
+            json!({ "__extn": { "fn": "partial", "arg": state } })
+        }
+
+        /// `User::"alice"` from JSON, with `attrs` in addition to her `name`
+        #[track_caller]
+        fn alice(attrs: serde_json::Value) -> PartialEntities {
+            let serde_json::Value::Object(attrs) = attrs else {
+                panic!("expected an object of attributes, got {attrs}")
+            };
+            let mut all_attrs = serde_json::Map::from_iter([("name".into(), json!("Alice"))]);
+            all_attrs.extend(attrs);
+            let json = json!([{
+                "uid": { "type": "User", "id": "alice" },
+                "attrs": all_attrs,
+                "parents": [],
+            }]);
+            PartialEntities::from_json_value(json, &schema()).unwrap()
+        }
+
+        #[rstest]
+        #[case::absent(json!({ "nickname": marker("absent") }), Some(Decision::Deny))]
+        #[case::present(json!({ "nickname": marker("present") }), Some(Decision::Allow))]
+        #[case::unstated(json!({}), None)]
+        fn has_entity_attr(#[case] attrs: serde_json::Value, #[case] expected: Option<Decision>) {
+            assert_eq!(
+                decide(
+                    &alice(attrs),
+                    PartialContext::unknown(),
+                    "principal has nickname"
+                ),
+                expected
+            );
+        }
+
+        #[rstest]
+        #[case::absent(json!({ "mfa": marker("absent") }), Some(Decision::Deny))]
+        #[case::present(json!({ "mfa": marker("present") }), Some(Decision::Allow))]
+        #[case::unstated(json!({}), None)]
+        fn has_context_attr(
+            #[case] context: serde_json::Value,
+            #[case] expected: Option<Decision>,
+        ) {
+            let context = PartialContext::from_json_value(context, &action(), &schema()).unwrap();
+            assert_eq!(
+                decide(&PartialEntities::empty(), context, "context has mfa"),
+                expected
+            );
+        }
+
+        /// Marking an optional attribute absent decides `has` for an entity that is not part of
+        /// the request, where leaving it out leaves `has` residual.
+        #[rstest]
+        #[case::absent(json!({ "s": marker("absent") }), Some(Decision::Deny))]
+        #[case::omitted(json!({}), None)]
+        fn absent_marker_decides_has(
+            #[case] attrs: serde_json::Value,
+            #[case] expected: Option<Decision>,
+        ) {
+            let entities = PartialEntities::from_json_value(
+                json!([{ "uid": { "type": "E", "id": "3" }, "attrs": attrs, "parents": [] }]),
+                &schema(),
+            )
+            .unwrap();
+            assert_eq!(
+                decide(&entities, PartialContext::unknown(), r#"E::"3" has s"#),
+                expected
+            );
+        }
+
+        #[track_caller]
+        fn alice_entity(attrs: PartialRecord) -> Result<PartialEntity, PartialEntityError> {
+            PartialEntity::new(
+                r#"User::"alice""#.parse().unwrap(),
+                Some(attrs),
+                None,
+                None,
+                &schema(),
+            )
+        }
+
+        #[rstest]
+        #[case::known_field("principal.meta.level == 5", Decision::Allow)]
+        #[case::absent_field("principal.meta has note", Decision::Deny)]
+        fn nested_record_field(#[case] cond: &str, #[case] expected: Decision) {
+            let alice = alice_entity(PartialRecord::new([(
+                "meta",
+                PartialAttribute::record([
+                    ("level", RestrictedExpression::new_long(5).into()),
+                    ("note", PartialAttribute::Absent),
+                ]),
+            )]))
+            .unwrap();
+            let entities = PartialEntities::from_partial_entities([alice], &schema()).unwrap();
+            assert_eq!(
+                decide(&entities, PartialContext::unknown(), cond),
+                Some(expected)
+            );
+        }
+
+        #[test]
+        fn absent_required_attr_is_rejected() {
+            assert_matches!(
+                alice_entity(PartialRecord::new([("name", PartialAttribute::Absent)])),
+                Err(PartialEntityError::Entities(EntitiesError::Validation(
+                    EntityValidationError::Concrete(
+                        EntitySchemaConformanceError::MissingRequiredEntityAttr(_)
+                    )
+                )))
+            );
+        }
+
+        #[test]
+        fn partial_context_from_builder() {
+            let context = PartialContext::from_partial_record(PartialRecord::new([(
+                "mfa",
+                PartialAttribute::Absent,
+            )]))
+            .unwrap();
+            assert_matches!(
+                decide(&PartialEntities::empty(), context, "context has mfa"),
+                Some(Decision::Deny)
+            );
+        }
+
+        /// A concrete context's omitted attributes are absent for the request's action.
+        #[test]
+        fn concrete_context_omitted_attr_is_absent() {
+            assert_eq!(
+                decide(
+                    &PartialEntities::empty(),
+                    PartialContext::from_concrete(&crate::Context::empty(), &action(), &schema())
+                        .unwrap(),
+                    "context has mfa"
+                ),
+                Some(Decision::Deny)
+            );
+        }
+
+        #[test]
+        fn context_to_json() {
+            assert_eq!(
+                PartialContext::unknown()
+                    .to_json_value(&action(), &schema())
+                    .unwrap(),
+                None
+            );
+
+            let concrete =
+                PartialContext::from_concrete(&crate::Context::empty(), &action(), &schema())
+                    .unwrap();
+            insta::assert_snapshot!(concrete.to_json_value(&action(), &schema()).unwrap().unwrap(), @r#"{"mfa":{"__extn":{"fn":"partial","arg":"absent"}}}"#);
+
+            let context = PartialContext::from_json_value(
+                json!({ "mfa": marker("absent") }),
+                &action(),
+                &schema(),
+            )
+            .unwrap();
+            let written = context
+                .to_json_value(&action(), &schema())
+                .unwrap()
+                .unwrap();
+            insta::assert_snapshot!(written, @r#"{"mfa":{"__extn":{"fn":"partial","arg":"absent"}}}"#);
+            assert_eq!(
+                PartialContext::from_json_value(written, &action(), &schema()).unwrap(),
+                context
             );
         }
     }
