@@ -16,8 +16,7 @@
 
 //! This module contains the type-aware partial evaluator.
 
-use smol_str::SmolStr;
-use std::{collections::BTreeMap, sync::Arc};
+use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
 
 use crate::{
     ast::{self, BinaryOp, EntityType, EntityUID, PartialValue, Set, Value, ValueKind, Var},
@@ -31,7 +30,11 @@ use crate::{
     tpe::entities::PartialEntities,
     tpe::request::PartialRequest,
     tpe::residual::{Residual, ResidualKind},
+    tpe::value::AttrState,
 };
+
+#[cfg(test)]
+mod test;
 
 /// The partial evaluator
 #[derive(Debug)]
@@ -92,13 +95,12 @@ impl Evaluator<'_> {
                     mk_residual(ResidualKind::Var(Var::Resource))
                 }
             }
-            ResidualKind::Var(Var::Context) => {
-                if let Some(context) = self.request.context_attrs() {
-                    mk_concrete(Value::record_arc(context.clone(), None))
-                } else {
-                    mk_residual(ResidualKind::Var(Var::Context))
+            ResidualKind::Var(Var::Context) => match self.request.context() {
+                Some(context) => {
+                    context.to_residual(r.ty(), || mk_residual(ResidualKind::Var(Var::Context)))
                 }
-            }
+                None => mk_residual(ResidualKind::Var(Var::Context)),
+            },
             ResidualKind::And { left, right } => {
                 let left = self.interpret(left);
                 match &left {
@@ -317,13 +319,8 @@ impl Evaluator<'_> {
                             let Ok(tag) = v2.get_as_string() else {
                                 return mk_error();
                             };
-                            match self.entities.get_tags(uid) {
-                                Some(tags) => match tags.get(tag) {
-                                    Some(v) => mk_concrete(v.clone()),
-                                    None => mk_error(),
-                                },
-                                None => binapp_residual(arg1, arg2),
-                            }
+                            let state = self.entity_tag(uid, tag);
+                            state.to_residual(r.ty(), || binapp_residual(arg1, arg2))
                         }
                         BinaryOp::HasTag => {
                             let Ok(uid) = v1.get_as_entity() else {
@@ -332,8 +329,8 @@ impl Evaluator<'_> {
                             let Ok(tag) = v2.get_as_string() else {
                                 return mk_error();
                             };
-                            match self.entities.get_tags(uid) {
-                                Some(tags) => mk_concrete(tags.contains_key(tag).into()),
+                            match self.entity_tag(uid, tag).try_decide_exists() {
+                                Some(exists) => mk_concrete(exists.into()),
                                 None => binapp_residual(arg1, arg2),
                             }
                         }
@@ -361,123 +358,70 @@ impl Evaluator<'_> {
             }
             ResidualKind::GetAttr { expr, attr } => {
                 let expr = self.interpret(expr);
-                match &expr {
-                    Residual::Concrete { value, .. } => {
-                        if let Ok(r) = value.get_as_record() {
-                            if let Some(val) = r.as_ref().get(attr) {
-                                mk_concrete(val.clone())
-                            } else {
-                                mk_error()
-                            }
-                        } else if let Ok(uid) = value.get_as_entity() {
-                            match self.entities.get_attrs(uid) {
-                                Some(attrs) => match attrs.get(attr) {
-                                    Some(val) => mk_concrete(val.clone()),
-                                    None => mk_error(),
-                                },
-                                None => mk_residual(ResidualKind::GetAttr {
-                                    expr: Arc::new(expr),
-                                    attr: attr.clone(),
-                                }),
-                            }
-                        } else {
-                            mk_error()
-                        }
-                    }
-                    Residual::Partial { .. } => mk_residual(ResidualKind::GetAttr {
+                if matches!(expr, Residual::Error(_)) {
+                    return mk_error();
+                }
+                let state = self.attr_state_at(&expr, attr);
+                state.to_residual(r.ty(), || {
+                    mk_residual(ResidualKind::GetAttr {
                         expr: Arc::new(expr),
                         attr: attr.clone(),
-                    }),
-                    Residual::Error(_) => mk_error(),
-                }
+                    })
+                })
             }
             ResidualKind::HasAttr { expr, attr } => {
                 let expr = self.interpret(expr);
-                if let Some(v) = try_decide_has_residual(self.schema, &expr, attr) {
-                    return mk_concrete(v);
+                if let Some(v) = try_decide_has_residual(self, &expr, attr) {
+                    return mk_concrete(v.into());
                 }
                 match &expr {
-                    Residual::Concrete { value, .. } => {
-                        if let Ok(r) = value.get_as_record() {
-                            mk_concrete(r.as_ref().contains_key(attr).into())
-                        } else if let Ok(uid) = value.get_as_entity() {
-                            match self.entities.get_attrs(uid) {
-                                Some(attrs) => mk_concrete(attrs.contains_key(attr).into()),
-                                None => mk_residual(ResidualKind::HasAttr {
-                                    expr: Arc::new(expr),
-                                    attr: attr.clone(),
-                                }),
-                            }
-                        } else {
-                            mk_error()
-                        }
-                    }
-                    Residual::Partial { .. } => mk_residual(ResidualKind::HasAttr {
+                    Residual::Error(_) => mk_error(),
+                    _ => mk_residual(ResidualKind::HasAttr {
                         expr: Arc::new(expr),
                         attr: attr.clone(),
                     }),
-                    Residual::Error(_) => mk_error(),
                 }
             }
             ResidualKind::ExtHasAttr { expr, attrs } => {
-                let expr = self.interpret(expr);
-                let try_decide = |expr, attrs: nonempty::NonEmpty<SmolStr>| {
-                    let decided = try_decide_has_residual(self.schema, &expr, &attrs.head);
-                    match decided {
-                        Some(v) => mk_concrete(v),
-                        None => mk_residual(ResidualKind::ExtHasAttr {
-                            expr: Arc::new(expr),
-                            attrs,
-                        }),
-                    }
-                };
-                match &expr {
-                    Residual::Concrete { value, .. } => {
-                        // Walk the attribute chain with short-circuit. The last
-                        // attribute is only checked for membership (never
-                        // dereferenced), matching the spec's `loop`.
-                        let mut current_val = value;
-                        let mut iter = attrs.iter();
-                        while let Some(attr) = iter.next() {
-                            // Resolve the attributes of the current value, whether
-                            // it is a record or a (known) entity.
-                            let current_attrs = if let Ok(r) = current_val.get_as_record() {
-                                r.as_ref()
-                            } else if let Ok(uid) = current_val.get_as_entity() {
-                                match self.entities.get_attrs(uid) {
-                                    Some(entity_attrs) => entity_attrs,
-                                    None => {
-                                        // Entity not in store: try to reduce to a value based on
-                                        // its type, otherwise return a residual.
-                                        let reduced_attrs = nonempty::NonEmpty {
-                                            head: attr.clone(),
-                                            tail: iter.cloned().collect(),
-                                        };
-                                        let entity_ty =
-                                            Type::named_entity_reference(uid.entity_type().clone());
-                                        return try_decide(
-                                            Residual::Concrete {
-                                                value: current_val.clone(),
-                                                ty: entity_ty,
-                                            },
-                                            reduced_attrs,
-                                        );
-                                    }
-                                }
-                            } else {
-                                return mk_error();
-                            };
-                            let Some(next_val) = current_attrs.get(attr) else {
-                                return mk_concrete(false.into());
-                            };
-                            current_val = next_val;
-                        }
-                        // All attributes are present
-                        mk_concrete(true.into())
-                    }
-                    Residual::Partial { .. } => try_decide(expr, attrs.clone()),
-                    Residual::Error(_) => mk_error(),
+                // `e has a.b.c` behaves like `e has a && e.a has b && e.a.b has c`, so
+                // decide each `has` as `ResidualKind::HasAttr` does and stop at the first
+                // step that is `false` or undecided.
+                let mut current = self.interpret(expr);
+                if matches!(current, Residual::Error(_)) {
+                    return mk_error();
                 }
+                let mut iter = attrs.iter().peekable();
+                while let Some(attr) = iter.next() {
+                    let attr_ty = match try_decide_has_residual(self, &current, attr) {
+                        Some(false) => return mk_concrete(false.into()),
+                        // The last attribute is only checked for membership, never dereferenced.
+                        Some(true) if iter.peek().is_none() => break,
+                        // Dereferencing `attr` needs its declared type, both to build the
+                        // residual and so that `attr_state_at` can resolve partial records.
+                        Some(true) => Type::lookup_attribute_type(self.schema, current.ty(), attr),
+                        None => None,
+                    };
+                    let Some(attr_ty) = attr_ty else {
+                        // The rest of the chain, `attr` included, is left for reauthorization.
+                        return mk_residual(ResidualKind::ExtHasAttr {
+                            expr: Arc::new(current),
+                            attrs: nonempty::NonEmpty {
+                                head: attr.clone(),
+                                tail: iter.cloned().collect(),
+                            },
+                        });
+                    };
+                    let ty = attr_ty.attr_type.as_ref();
+                    let state = self.attr_state_at(&current, attr);
+                    current = state.to_residual(ty, || Residual::Partial {
+                        kind: ResidualKind::GetAttr {
+                            expr: Arc::new(current),
+                            attr: attr.clone(),
+                        },
+                        ty: ty.clone(),
+                    });
+                }
+                mk_concrete(true.into())
             }
             ResidualKind::UnaryApp { op, arg } => {
                 let arg = self.interpret(arg);
@@ -566,6 +510,106 @@ impl Evaluator<'_> {
             }
         }
     }
+
+    /// Lookup the partial information available for an entity's attribute, accounting for what is
+    /// known in the entity data and what we can infer from the type.
+    fn entity_attr(&self, uid: &EntityUID, attr: &str) -> Cow<'_, AttrState> {
+        if self.schema.get_action_id(uid).is_some() {
+            return Cow::Owned(AttrState::Absent);
+        }
+        // An entity missing from the store might not exist at all, so nothing is known about it.
+        let Some(entity) = self.entities.get(uid) else {
+            return Cow::Owned(AttrState::Unknown);
+        };
+        let Some(et) = self.schema.get_entity_type(uid.entity_type()) else {
+            return Cow::Owned(AttrState::Unknown);
+        };
+        match entity.attrs() {
+            Some(attrs) => attrs.resolve_attr(attr, et.attributes()),
+            // The entity exists, so the schema still tells us what its attributes must be, exactly
+            // as for a known but empty partial record.
+            None => Cow::Owned(AttrState::from_declared(et.attributes().get_attr(attr))),
+        }
+    }
+
+    /// Lookup the partial information available for an entity's tag
+    fn entity_tag(&self, uid: &EntityUID, tag: &str) -> Cow<'_, AttrState> {
+        if self.schema.get_action_id(uid).is_some() {
+            return Cow::Owned(AttrState::Absent);
+        }
+        self.entities
+            .get_tags(uid)
+            .map_or(Cow::Owned(AttrState::Unknown), |tags| {
+                Cow::Borrowed(tags.attr(tag))
+            })
+    }
+
+    /// What we know about an attribute of a residual
+    fn attr_state_at(&self, r: &Residual, attr: &str) -> Cow<'_, AttrState> {
+        match self.residual_attr_state(r).as_ref() {
+            AttrState::PartialRecord(rec) => match r.ty() {
+                Type::Record { attrs, .. } => {
+                    Cow::Owned(rec.resolve_attr(attr, attrs).into_owned())
+                }
+                _ => Cow::Owned(AttrState::Unknown),
+            },
+            AttrState::Value(v) => {
+                if let Ok(record) = v.get_as_record() {
+                    match record.get(attr) {
+                        Some(v) => Cow::Owned(AttrState::Value(v.clone())),
+                        None => Cow::Owned(AttrState::Absent),
+                    }
+                } else if let Ok(uid) = v.get_as_entity() {
+                    // An entity's attributes come from the partial store plus the schema.
+                    self.entity_attr(uid, attr)
+                } else {
+                    Cow::Owned(AttrState::Unknown)
+                }
+            }
+            // A record known to exist has its declared attributes.
+            AttrState::Present => match r.ty() {
+                Type::Record { attrs, .. } => {
+                    Cow::Owned(AttrState::from_declared(attrs.get_attr(attr)))
+                }
+                _ => Cow::Owned(AttrState::Unknown),
+            },
+            _ => Cow::Owned(AttrState::Unknown),
+        }
+    }
+
+    /// What we know about `r` itself, used to look up attributes of `context`, `e.a`, and `e.getTag(t)`.
+    fn residual_attr_state(&self, r: &Residual) -> Cow<'_, AttrState> {
+        match r {
+            Residual::Concrete { value, .. } => Cow::Owned(AttrState::Value(value.clone())),
+            // Unreachable in practice, since callers return an error first, but `Unknown` is sound.
+            Residual::Error(_) => Cow::Owned(AttrState::Unknown),
+            Residual::Partial { kind, .. } => match kind {
+                // The context always exists, even when its value is unknown.
+                ResidualKind::Var(Var::Context) => match self.request.context() {
+                    Some(context) => Cow::Owned(AttrState::PartialRecord(context.clone())),
+                    None => Cow::Owned(AttrState::Present),
+                },
+                ResidualKind::GetAttr { expr, attr } => self.attr_state_at(expr, attr),
+                ResidualKind::BinaryApp {
+                    op: BinaryOp::GetTag,
+                    arg1,
+                    arg2,
+                } => match (arg1.as_ref(), arg2.as_ref()) {
+                    // Checking for `<entity-lit>.getTag(<tag-lit>)` so that we can get the partial
+                    // attribute information for tag values.
+                    (
+                        Residual::Concrete { value: v1, .. },
+                        Residual::Concrete { value: v2, .. },
+                    ) => match (v1.get_as_entity(), v2.get_as_string()) {
+                        (Ok(uid), Ok(tag)) => self.entity_tag(uid, tag),
+                        _ => Cow::Owned(AttrState::Unknown),
+                    },
+                    _ => Cow::Owned(AttrState::Unknown),
+                },
+                _ => Cow::Owned(AttrState::Unknown),
+            },
+        }
+    }
 }
 
 /// Given an `is` expression applied to a residual, reduce it to a value if
@@ -615,19 +659,21 @@ fn try_decide_binary_residual(
 
 /// Given a `has` expression applied to a residual, reduce it to a value if
 /// possible, using only the residual's type and `schema`.
-fn try_decide_has_residual(schema: &ValidatorSchema, expr: &Residual, attr: &str) -> Option<Value> {
-    if expr.can_error_assuming_well_formed() {
-        return None;
-    }
-    if !matches!(expr.ty(), Type::Record { .. } | Type::Entity(_)) {
-        return None;
+fn try_decide_has_residual(eval: &Evaluator<'_>, expr: &Residual, attr: &str) -> Option<bool> {
+    if expr.can_error_assuming_well_formed()
+        || !matches!(expr.ty(), Type::Record { .. } | Type::Entity(_))
+    {
+        // Expr might error, so we can't use the type to decide the `has`, but
+        // we can still use the explicit partial attribute information.
+        return eval.attr_state_at(expr, attr).try_decide_exists();
     }
     // The residual can't error and cannot have `attr`, so `has` is always `false`.
     // We can't have an analogous reduction to `true` because the concrete semantics
     // for `has` is `false` when the entity isn't present.
-    (Type::has_declared_entity_types(schema, expr.ty())
-        && !Type::may_have_attr(schema, expr.ty(), attr))
-    .then(|| false.into())
+    (Type::has_declared_entity_types(eval.schema, expr.ty())
+        && !Type::may_have_attr(eval.schema, expr.ty(), attr))
+    .then_some(false)
+    .or_else(|| eval.attr_state_at(expr, attr).try_decide_exists())
 }
 
 /// If the value is an extension value, rebuild the
@@ -635,7 +681,7 @@ fn try_decide_has_residual(schema: &ValidatorSchema, expr: &Residual, attr: &str
 /// canonical form given by [`ExtensionValue::canonical_repr`]. This ensures TPE
 /// residuals are deterministic regardless of which constructor originally
 /// created the value.
-fn normalize_ext_value(value: Value) -> Value {
+pub(crate) fn normalize_ext_value(value: Value) -> Value {
     normalize_ext_value_inner(&value).unwrap_or(value)
 }
 
@@ -711,7 +757,6 @@ fn normalize_ext_value_inner(value: &Value) -> Option<Value> {
 
 #[cfg(test)]
 mod tests {
-    use smol_str::SmolStr;
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
@@ -728,10 +773,33 @@ mod tests {
     use insta::assert_snapshot;
 
     use crate::{
-        ast, tpe::entities::PartialEntities, tpe::request::PartialRequest, tpe::residual::Residual,
+        ast,
+        entities::TCComputation,
+        tpe::entities::{PartialEntities, PartialEntity},
+        tpe::request::PartialRequest,
+        tpe::residual::Residual,
+        tpe::value::{AttrState, PartialRecord},
     };
+    use std::collections::HashSet;
 
     use super::Evaluator;
+
+    /// Add `entity` to `entities`, for test data the JSON format can't express.
+    #[track_caller]
+    fn with_entity(
+        mut entities: PartialEntities,
+        entity: PartialEntity,
+        schema: &ValidatorSchema,
+    ) -> PartialEntities {
+        entities
+            .add_entities(
+                std::iter::once((entity.uid().clone(), entity)),
+                schema,
+                TCComputation::ComputeNow,
+            )
+            .unwrap();
+        entities
+    }
 
     #[track_caller]
     fn parse_schema(src: &str) -> ValidatorSchema {
@@ -821,12 +889,35 @@ mod tests {
     }
 
     #[test]
+    fn test_unknown_context_has_declared_attrs() {
+        let schema = parse_schema(
+            r#"entity E; action a appliesTo {principal: E, resource: E, context: {l: Long, o?: Long}};"#,
+        );
+        let eval = Evaluator {
+            request: &PartialRequest::new_with_concrete_context(
+                parse_partial_euid(r#"E"#),
+                r#"Action::"a""#.parse().unwrap(),
+                parse_partial_euid("E"),
+                None,
+                &schema,
+            )
+            .unwrap(),
+            entities: &PartialEntities::new(),
+            schema: &schema,
+            extensions: Extensions::all_available(),
+        };
+        let interpret_typed_str_to_str = |e| interpret_typed_str_to_str(&eval, e, &schema);
+        assert_snapshot!(interpret_typed_str_to_str("context has l"), @"true");
+        assert_snapshot!(interpret_typed_str_to_str("context has o"), @"context has o");
+    }
+
+    #[test]
     fn test_known_context() {
         let schema = parse_schema(
             r#"entity E; action a appliesTo {principal: E, resource: E, context: {l: Long}};"#,
         );
         let eval = Evaluator {
-            request: &PartialRequest::new(
+            request: &PartialRequest::new_with_concrete_context(
                 parse_partial_euid(r#"E"#),
                 r#"Action::"a""#.parse().unwrap(),
                 parse_partial_euid("E"),
@@ -1220,7 +1311,7 @@ mod tests {
         else {
             panic!("expected concrete context")
         };
-        let req = PartialRequest::new(
+        let req = PartialRequest::new_with_concrete_context(
             parse_partial_euid(r#"E::"foo""#),
             r#"Action::"a""#.parse().unwrap(),
             parse_partial_euid("E"),
@@ -1473,7 +1564,7 @@ mod tests {
         );
         assert_snapshot!(
             interpret_typed_str_to_str(r#"E::"e" has s"#),
-            @r#"E::"e" has s"#
+            @"true"
         );
 
         assert_snapshot!(
@@ -1636,47 +1727,18 @@ mod tests {
         // Request: principal=User::"alice", action=Action::"Do", resource=Document (unknown eid)
         // context = { "ref": Root::"r1", "nested": {"deep": {"leaf": "yes"}},
         //             "wrap": {"box": {"target": Middle::"m1"}} }
-        let req = PartialRequest::new(
+        let Ok(Context::Value(context)) = Context::from_json_value(serde_json::json!({
+            "ref": { "__entity": { "type": "Root", "id": "r1" } },
+            "nested": { "deep": { "leaf": "yes" } },
+            "wrap": { "box": { "target": { "__entity": { "type": "Middle", "id": "m1" } } } },
+        })) else {
+            panic!("expected concrete context")
+        };
+        let req = PartialRequest::new_with_concrete_context(
             parse_partial_euid(r#"User::"alice""#),
             r#"Action::"Do""#.parse().unwrap(),
             parse_partial_euid("Document"),
-            Some(Arc::new(BTreeMap::from([
-                (
-                    "ref".parse().unwrap(),
-                    Value::from(ast::EntityUID::with_eid_and_type("Root", "r1").unwrap()),
-                ),
-                (
-                    "nested".parse().unwrap(),
-                    Value::record(
-                        [(
-                            SmolStr::from("deep"),
-                            Value::record(
-                                [(smol_str::SmolStr::from("leaf"), Value::from("yes"))],
-                                None,
-                            ),
-                        )],
-                        None,
-                    ),
-                ),
-                (
-                    "wrap".parse().unwrap(),
-                    Value::record(
-                        [(
-                            SmolStr::from("box"),
-                            Value::record(
-                                [(
-                                    SmolStr::from("target"),
-                                    Value::from(
-                                        ast::EntityUID::with_eid_and_type("Middle", "m1").unwrap(),
-                                    ),
-                                )],
-                                None,
-                            ),
-                        )],
-                        None,
-                    ),
-                ),
-            ]))),
+            Some(context),
             &schema,
         )
         .unwrap();
@@ -1797,6 +1859,19 @@ mod tests {
             &schema,
         )
         .unwrap();
+        // `E::"absent"` states that `s` is absent, which the JSON format can't express.
+        let entities = with_entity(
+            entities,
+            PartialEntity::new(
+                r#"E::"absent""#.parse().unwrap(),
+                Some(PartialRecord::from_iter([("s".into(), AttrState::Absent)])),
+                Some(HashSet::new()),
+                Some(PartialRecord::new()),
+                &schema,
+            )
+            .unwrap(),
+            &schema,
+        );
         let req = PartialRequest::new(
             parse_partial_euid("E"),
             r#"Action::"get""#.parse().unwrap(),
@@ -1824,13 +1899,18 @@ mod tests {
             interpret_typed_str_to_str(r#"(resource.b && E::"0" has s) && E::"0".s == context.x"#),
             @r#"resource.b && ("foo" == context.x)"#
         );
+        // `E::"1"` has empty attrs, but TPE treats anything that's not explicitly absent as unknown
         assert_snapshot!(
             interpret_typed_str_to_str(r#"E::"1" has s && E::"1".s == context.x"#),
+            @r#"(E::"1" has s) && (E::"1".s == context.x)"#
+        );
+        assert_snapshot!(
+            interpret_typed_str_to_str(r#"E::"absent" has s && E::"absent".s == context.x"#),
             @"false"
         );
         // Residual `resource.b` means we can't eliminate `error` expression even though it's unreachable
         assert_snapshot!(
-            interpret_typed_str_to_str(r#"(resource.b && E::"1" has s) && E::"1".s == context.x"#),
+            interpret_typed_str_to_str(r#"(resource.b && E::"absent" has s) && E::"absent".s == context.x"#),
             @"resource.b && false && error()"
         );
         assert_snapshot!(
@@ -1884,9 +1964,7 @@ mod tests {
         // The schema guarantees that `resource` has the attribute, but the entity might not exist,
         // so we can't reduce to true.
         assert_snapshot!(interp(r#"resource has b"#), @"resource has b");
-        // Here the partial entities tell us that `Doc::"mine"` does exist, so
-        // we could reduce to `true` in a reasonable future extension.
-        assert_snapshot!(interp(r#"Doc::"mine" has b"#), @r#"Doc::"mine" has b"#);
+        assert_snapshot!(interp(r#"Doc::"mine" has b"#), @"true");
     }
 
     #[test]
@@ -1968,7 +2046,7 @@ mod tests {
             panic!("expected concrete context")
         };
 
-        let req = PartialRequest::new(
+        let req = PartialRequest::new_with_concrete_context(
             parse_partial_euid("User"),
             r#"Action::"get""#.parse().unwrap(),
             parse_partial_euid(r#"E::"""#),
@@ -2028,6 +2106,10 @@ mod tests {
         assert_snapshot!(
             interpret_typed_str_to_str(r#"{e: if principal == User::"alice" then 9223372036854775807*2 else 0, l: 0}.l"#),
             @r#"{e: if principal == User::"alice" then error() else 0, l: 0}.l"#
+        );
+        assert_snapshot!(
+            interpret_typed_str_to_str(r#"{e: if principal == User::"alice" then 9223372036854775807*2 else 0, l: 0} has l"#),
+            @r#"{e: if principal == User::"alice" then error() else 0, l: 0} has l"#
         );
         // But it should be possible in other cases
         assert_snapshot!(
@@ -2502,14 +2584,10 @@ mod tests {
         };
         let interp = |e| interpret_typed_str_to_str(&eval, e, &schema);
 
-        // Action operands are not reduced from the schema, since actions are not
-        // declared as entity types. `PartialEntities::new` has no action
-        // entities either, so these stay residuals.
-        assert_snapshot!(interp(r#"action has bogus"#), @r#"App::Action::"view" has bogus"#);
-        assert_snapshot!(interp(r#"action.hasTag("t")"#), @r#"App::Action::"view".hasTag("t")"#);
+        // Actions never have attributes or tags, even when the action entities aren't loaded.
+        assert_snapshot!(interp(r#"action has bogus"#), @"false");
+        assert_snapshot!(interp(r#"action.hasTag("t")"#), @"false");
 
-        // A schema-aware constructor adds the action entities, so the concrete
-        // path decides them.
         let entities = PartialEntities::from_json_value(serde_json::json!([]), &schema).unwrap();
         let eval_with_actions = Evaluator {
             request: &req,
@@ -2533,7 +2611,8 @@ mod tests {
         else {
             panic!("expected concrete context")
         };
-        let req = PartialRequest::new(
+
+        let req = PartialRequest::new_with_concrete_context(
             parse_partial_euid("User"),
             r#"Action::"get""#.parse().unwrap(),
             parse_partial_euid("E"),
@@ -2605,6 +2684,22 @@ mod tests {
             &schema,
         )
         .unwrap();
+        // `User::"absent_tag"` states that tag `gone` is absent, which the JSON format can't express.
+        let entities = with_entity(
+            entities,
+            PartialEntity::new(
+                r#"User::"absent_tag""#.parse().unwrap(),
+                Some(PartialRecord::new()),
+                Some(HashSet::new()),
+                Some(PartialRecord::from_iter([(
+                    "gone".into(),
+                    AttrState::Absent,
+                )])),
+                &schema,
+            )
+            .unwrap(),
+            &schema,
+        );
         (schema, entities, req)
     }
 
@@ -2626,7 +2721,7 @@ mod tests {
         );
         assert_snapshot!(
             interpret_typed_str_to_str(r#"User::"some_tags".hasTag("bogus")"#),
-            @"false"
+            @r#"User::"some_tags".hasTag("bogus")"#
         );
         // Unknown entity uid, unknown tags, or absent entity: `hasTag` stays a residual.
         assert_snapshot!(
@@ -2659,10 +2754,9 @@ mod tests {
             interpret_typed_str_to_str(r#"User::"some_tags".hasTag("s") && User::"some_tags".getTag("s") == "bar" "#),
             @"true"
         );
-        // Known tags, missing key: `hasTag` is false and short-circuits.
         assert_snapshot!(
             interpret_typed_str_to_str(r#"User::"some_tags".hasTag("bogus") && User::"some_tags".getTag("bogus") == "bar" "#),
-            @"false"
+            @r#"User::"some_tags".hasTag("bogus") && (User::"some_tags".getTag("bogus") == "bar")"#
         );
         // Unknown cases
         assert_snapshot!(
@@ -2697,9 +2791,13 @@ mod tests {
             @"false"
         );
 
+        assert_snapshot!(
+            interpret_typed_str_to_str(r#"User::"absent_tag".hasTag("gone") && User::"absent_tag".getTag("gone") == "bar" "#),
+            @"false"
+        );
         // Residual on the left prevents eliminating `error()` expression even through it's unreachable
         assert_snapshot!(
-            interpret_typed_str_to_str(r#"User::"none_tags".hasTag("tag") && User::"none_tags".getTag("tag") == "foo" && User::"some_tags".hasTag("bogus") && User::"some_tags".getTag("bogus") == "bar" "#),
+            interpret_typed_str_to_str(r#"User::"none_tags".hasTag("tag") && User::"none_tags".getTag("tag") == "foo" && User::"absent_tag".hasTag("gone") && User::"absent_tag".getTag("gone") == "bar" "#),
             @r#"User::"none_tags".hasTag("tag") && (User::"none_tags".getTag("tag") == "foo") && false && error()"#
         );
     }
