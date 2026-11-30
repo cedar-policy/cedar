@@ -27,7 +27,9 @@
 // Cedar: chrono's crate-level attributes (`doc(html_root_url)`, `warn(unreachable_pub)`,
 // `cfg_attr(.., no_std)`, `cfg_attr(docsrs, feature(doc_cfg))`) are removed because they are only
 // valid at a crate root. The lint overrides below keep Cedar's lint configuration from applying to
-// this vendored code.
+// this vendored code. `clippy::all` covers only clippy's default groups, so `nursery`, `pedantic`
+// and `restriction` are listed separately; Cedar's workspace enables lints from each of them.
+// `clippy::correctness` stays on deny so that a likely bug in the vendored code is still reported.
 #![allow(
     clippy::all,
     clippy::nursery,
@@ -38,6 +40,7 @@
     private_bounds,
     reason = "vendored chrono code is kept as close to upstream as possible"
 )]
+#![deny(clippy::correctness)]
 
 // Cedar: item visibility is narrowed. Only what `cedar-policy-symcc` uses is `pub`; core's
 // `datetime` extension uses the `pub(super)` re-exports below.
