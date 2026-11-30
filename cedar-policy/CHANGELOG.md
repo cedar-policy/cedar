@@ -14,18 +14,34 @@ Starting with version 3.2.4, changes marked with a star (*) are _language breaki
 
 Cedar Language Version: TBD
 
+### Added
+
+- Implemented [RFC 71 (trailing commas)](https://github.com/cedar-policy/rfcs/blob/main/text/0071-trailing-commas.md)
+  for bracketed lists in the Cedar schema syntax: entity type lists (`in [A, B,]`, `principal: [A, B,]`),
+  action parent lists (`in ["a", "b",]`) and enum choices (`enum ["a", "b",]`). (#1605)
+
 ### Changed
 
 - Validating a large policy set with many errors is faster, as hashing a source location no longer hashes the
   whole policy text (#2598).
 - The `datetime` extension no longer depends on the unmaintained `chrono` crate. The parts of `chrono` 0.4.45
   that Cedar uses are now vendored in `cedar-policy-core`. Datetime behavior is unchanged.
+- `Schema::schema_link` now permits enumerated entity types in multiple partial schemas when their possible values
+  agree, independent of declaration order.
+- External entity types in partial schemas can now have enumerated entity types as direct or transitive ancestors.
+  An external declaration still cannot be resolved by linking it to an enum definition.
+- Parse errors suggest `&&` and `||` for mistaken logical operators `and`, `or`, `&`, and `|` (#944).
+- `Debug` for `PolicySet` now prints each policy and template as Cedar text keyed by id, and the template of each
+  template-linked policy, instead of the internal representation with its source locations (#1254).
 
 ### Fixed
 
 - The validator now rejects a template-linked policy whose slot is filled with an entity of an enumerated entity type
   but an eid that is not one of the declared choices, as it already does for the equivalent static policy. Such a link
-  would have been reported as a warning, and results in a policy that never applies. (*)
+  would have been reported as a warning, and results in a policy that never applies (#2715).
+- Added calls to `stacker` to guard against stack overflows when computing the transitive closure of a deep entity hierarchy (#2718).
+- Schema errors list undefined types in lexicographic order by their displayed names. The first name
+  determines the help message and source location (#833).
 
 ## [4.15.0] - 2026-11-16
 
@@ -113,6 +129,8 @@ Cedar Language Version: 4.6
 - `EntityUid::from_str()` is faster (~15-30x on the `EntityUid parsing` benchmark), as it no longer
   parses the string and renders the result back out to check that the input was normalized. The same
   optimization was applied to `from_normalized_str()` for `InternalName`, `UnreservedId` and `AnyId`.
+- `Authorizer::is_authorized()` is faster (~1.8x on the `is_authorized` benchmark, ~3x on a
+  1,000-policy set), as each policy's condition is now built once instead of on every evaluation.
 - Remove support for policy templates in the deprecated `entity-manifest` feature. Policy templates
   were previously accepted, but slots were not included in the manifest.
 
