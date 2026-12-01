@@ -313,6 +313,34 @@ jobs:
                   echo "::notice::Marked $TARGET as the latest release (it was ${CURRENT:-none})."
               env:
                   GH_TOKEN: ${{ github.token }}
+            # The core tag triggers mirror_release_tags.yml, which creates the same tag in
+            # cedar-spec and cedar-integration-tests. This checks for those tags rather than for
+            # that run's result, so it also passes if they were created by hand after a failure.
+            # It runs after "Set the latest release" so that a failure here does not skip it.
+            - name: Check the mirrored core tags
+              if: ${{ !cancelled() && inputs.core_version != '' }}
+              run: |
+                  TAG="v$CORE_VERSION"
+                  missing=()
+                  for _ in $(seq 10); do
+                      missing=()
+                      for repo in cedar-spec cedar-integration-tests; do
+                          if SHA=$(gh api "repos/$GITHUB_REPOSITORY_OWNER/$repo/commits/refs/tags/$TAG" --jq .sha 2>/dev/null); then
+                              echo "$repo: $TAG is on $SHA"
+                          else
+                              missing+=("$repo")
+                          fi
+                      done
+                      [[ ${#missing[@]} -eq 0 ]] && exit 0
+                      sleep 30
+                  done
+                  RUN_ID=$(gh run list --workflow mirror_release_tags.yml --event push --branch "$TAG" --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+                  RUN="${RUN_ID:+$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$RUN_ID}"
+                  echo "::error::$TAG is missing in ${missing[*]} after 5 minutes. mirror_release_tags.yml run: ${RUN:-none found}. Create the tag on the head of release/<major>.<minor>.x in each of those repositories."
+                  exit 1
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  CORE_VERSION: ${{ inputs.core_version }}
             - name: Summary
               if: always()
               run: |
