@@ -2,6 +2,16 @@
 # ensure that the latest version of this workflow is used.
 # The tags are created on the head of the `release_branch` input.
 #
+# When to run it: once the release branch is ready to release as is, since its current head is
+# what gets tagged, and before publish.yml, which publishes from these tags. Before running it:
+# - every change for the release is merged into the release branch, the crate versions are
+#   bumped there, and nothing else is pending on it;
+# - the changelog sections for the released versions are merged on 'main';
+# - cedar-spec and cedar-integration-tests have their release/<major>.<minor>.x branches at the
+#   commits to release: the core tag triggers mirror_release_tags.yml, which tags their heads.
+# The workflow checks the crate versions, the changelog sections on 'main', the CI of the PR that
+# produced the release branch head, and the existing tags. It cannot check the rest.
+#
 # Creates the release tags on one commit, then the GitHub releases for the core and symcc tags.
 # The CLI tag gets no release from this workflow: pushing it triggers
 # cedar-policy-cli-release.yml (cargo-dist), which creates the CLI release with its binaries
@@ -13,7 +23,7 @@ on:
             release_branch:
                 required: true
                 type: string
-                description: "Branch to tag, at its current head (e.g. release/4.15.x)."
+                description: "Branch to tag, at its current head (e.g. release/4.15.x). The head must be the commit to release."
             core_version:
                 required: false
                 type: string
