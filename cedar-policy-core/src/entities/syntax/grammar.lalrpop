@@ -34,7 +34,8 @@ extern {
 
 match {
     // Whitespace and comments
-    r"\s*" => { }, // The default whitespace skipping is disabled when an `ignore pattern` is specified
+    // Only ASCII whitespace. `char::is_ascii_whitespace` as reference
+    r"[ \t\n\r\f]*" => { }, // The default whitespace skipping is disabled when an `ignore pattern` is specified
     r"//[^\n\r]*[\n\r]*" => { }, // Skip `// comments`
 
     // keywords
