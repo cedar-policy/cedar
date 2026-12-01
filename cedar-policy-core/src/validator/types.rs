@@ -265,7 +265,7 @@ impl Type {
                 // depth subtyping only. We apply this same restriction in
                 // strict mode, i.e., strict mode applies depth subtyping but
                 // not width subtyping.
-                    && ((open1.is_open() && !mode.is_strict() && attrs0.is_subtype( attrs1, mode, memo))
+                    && ((open1.is_open() && !mode.is_strict() && attrs0.is_subtype_memo( attrs1, mode, memo))
                         || attrs0.is_subtype_depth_only( attrs1, mode, memo))
             }
 
@@ -276,7 +276,16 @@ impl Type {
             (Type::ExtensionType { .. }, Type::ExtensionType { .. }) => ty0 == ty1,
 
             // If none of the above apply, then ty0 is not a subtype of ty1.
-            _ => false,
+            (
+                Type::Long
+                | Type::String
+                | Type::Bool(..)
+                | Type::Entity(..)
+                | Type::Set { .. }
+                | Type::Record { .. }
+                | Type::ExtensionType { .. },
+                _,
+            ) => false,
         }
     }
 
@@ -1121,7 +1130,7 @@ impl Attributes {
         RecordId(ByRef(self.attrs.as_ref()))
     }
 
-    fn is_subtype<'a>(
+    fn is_subtype_memo<'a>(
         &'a self,
         other: &'a Attributes,
         mode: ValidationMode,
@@ -1159,7 +1168,7 @@ impl Attributes {
         mode: ValidationMode,
         memo: &mut MemoSubtyping<'a>,
     ) -> bool {
-        other.attrs.len() == self.attrs.len() && self.is_subtype(other, mode, memo)
+        other.attrs.len() == self.attrs.len() && self.is_subtype_memo(other, mode, memo)
     }
 
     fn least_upper_bound<'a>(
@@ -1621,7 +1630,17 @@ impl<'a> MemoComparator<'a> {
                 },
             ) => open0 == open1 && self.attrs_eq(attrs0, attrs1),
             (Type::ExtensionType { name: n0 }, Type::ExtensionType { name: n1 }) => n0 == n1,
-            _ => false,
+            (
+                Type::Never
+                | Type::Long
+                | Type::String
+                | Type::Bool(..)
+                | Type::Entity(..)
+                | Type::Set { .. }
+                | Type::Record { .. }
+                | Type::ExtensionType { .. },
+                _,
+            ) => false,
         }
     }
 
