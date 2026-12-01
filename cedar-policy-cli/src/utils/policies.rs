@@ -203,16 +203,28 @@ fn rename_from_id_annotation(ps: &PolicySet) -> Result<PolicySet> {
         .chain(ps.policies().filter_map(|p| p.annotation("id")))
         .map(PolicyId::new)
         .collect();
-    // The parser generates the ids `policy0`, `policy1`, ... in file order, so
-    // every generated id has an index below the size of the policy set. Fresh
-    // ids start at that size and so cannot collide with a generated id.
-    let mut next_index = ps.templates().count() + ps.policies().count();
+    // Ids that are in use after renaming: every `@id` value, and every id kept
+    // by an unannotated policy or template. A fresh id must avoid all of them,
+    // and ids generated earlier, whatever the order of the policies.
+    let mut taken: HashSet<PolicyId> = annotated_ids.clone();
+    taken.extend(
+        ps.templates()
+            .filter(|t| t.annotation("id").is_none())
+            .map(|t| t.id().clone())
+            .chain(
+                ps.policies()
+                    .filter(|p| p.annotation("id").is_none())
+                    .map(|p| p.id().clone()),
+            )
+            .filter(|id| !annotated_ids.contains(id)),
+    );
+    let mut next_index = 0usize;
     let mut new_id = |annotation: Option<&str>, id: &PolicyId| match annotation {
         Some(anno) => PolicyId::new(anno),
         None if annotated_ids.contains(id) => loop {
             let fresh_id = PolicyId::new(format!("policy{next_index}"));
             next_index += 1;
-            if !annotated_ids.contains(&fresh_id) {
+            if taken.insert(fresh_id.clone()) {
                 break fresh_id;
             }
         },
@@ -273,7 +285,8 @@ mod tests {
 
     #[test]
     fn id_annotation_equal_to_generated_id() {
-        // The second policy is parsed as `policy1`, the id the first one asks for
+        // The second policy is parsed as `policy1`, the id the first one asks for.
+        // It gets the first id not in use, `policy0`, which the first policy gave up.
         let mut f = tempfile::NamedTempFile::new().unwrap();
         f.write_all(
             br#"@id("policy1") permit(principal, action, resource);
@@ -289,7 +302,7 @@ forbid(principal, action, resource);"#,
             ids,
             vec![
                 ("policy1".to_owned(), Effect::Permit),
-                ("policy2".to_owned(), Effect::Forbid)
+                ("policy0".to_owned(), Effect::Forbid)
             ]
         );
 
@@ -305,15 +318,42 @@ forbid(principal, action, resource);"#,
 
     #[test]
     fn id_annotation_fresh_id_avoids_other_ids() {
-        // The template is parsed as `policy0`. `policy3` is the first unused
-        // generated id but is taken by an annotation, so the template gets `policy4`.
+        // The template is parsed as `policy0`, which an annotation takes. The first
+        // unused id is `policy1`; `policy3` is taken by an annotation.
         assert_eq!(
             policy_ids(
                 r#"permit(principal == ?principal, action, resource);
 @id("policy0") permit(principal, action, resource);
 @id("policy3") permit(principal, action, resource);"#
             ),
-            vec!["policy0", "policy3", "policy4"]
+            vec!["policy0", "policy1", "policy3"]
+        );
+    }
+
+    #[test]
+    fn id_annotation_fresh_ids_are_unique() {
+        // `policy0`, `policy1` are unannotated and collide with annotations;
+        // `policy2` is kept by the third policy. Fresh ids must skip it and
+        // each other, whatever the policy order.
+        assert_eq!(
+            policy_ids(
+                r#"permit(principal, action, resource);
+permit(principal, action, resource);
+permit(principal, action, resource);
+@id("policy0") permit(principal, action, resource);
+@id("policy1") permit(principal, action, resource);"#
+            ),
+            vec!["policy0", "policy1", "policy2", "policy3", "policy4"]
+        );
+        assert_eq!(
+            policy_ids(
+                r#"@id("policy0") permit(principal, action, resource);
+@id("policy1") permit(principal, action, resource);
+permit(principal, action, resource);
+permit(principal, action, resource);
+permit(principal, action, resource);"#
+            ),
+            vec!["policy0", "policy1", "policy2", "policy3", "policy4"]
         );
     }
 
