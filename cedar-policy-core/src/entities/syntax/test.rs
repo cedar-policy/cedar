@@ -340,6 +340,32 @@ fn comments_ignored() {
 }
 
 #[test]
+fn ascii_whitespace_ignored() {
+    for ws in [" ", "\t", "\n", "\r", "\r\n", "\x0C"] {
+        let input =
+            format!(r#"{ws}instance{ws}User::"alice"{ws}={ws}{{{ws}a{ws}:{ws}1{ws}}}{ws};{ws}"#);
+        assert_eq!(
+            parse_entities(&input).unwrap().len(),
+            1,
+            "failed to parse with whitespace {ws:?}"
+        );
+    }
+}
+
+#[test]
+fn non_ascii_whitespace_rejected() {
+    // U+00A0 no-break space, U+2003 em space, U+3000 ideographic space,
+    // U+000B vertical tab (not ASCII whitespace per `char::is_ascii_whitespace`)
+    for ws in ["\u{00A0}", "\u{2003}", "\u{3000}", "\u{000B}"] {
+        let input = format!(r#"instance{ws}User::"alice";"#);
+        assert!(
+            parse_entities(&input).is_err(),
+            "whitespace {ws:?} should not be accepted"
+        );
+    }
+}
+
+#[test]
 fn annotations_parsed() {
     let input = r#"@doc("test entity") instance User::"alice";"#;
     let ast = parse_entities(input).unwrap();
