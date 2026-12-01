@@ -2,7 +2,8 @@
 # ensure that the latest version of this workflow is used.
 # The tags are created on the head of the `release_branch` input.
 #
-# When to run it: once the release branch is ready to release as is, since its current head is
+# **WHEN TO RUN IT**
+# Once the release branch is *ready to release as is*, since its current head is
 # what gets tagged, and before publish.yml, which publishes from these tags. Before running it:
 # - every change for the release is merged into the release branch, the crate versions are
 #   bumped there, and nothing else is pending on it;
@@ -16,6 +17,22 @@
 # The CLI tag gets no release from this workflow: pushing it triggers
 # cedar-policy-cli-release.yml (cargo-dist), which creates the CLI release with its binaries
 # and fails if a release for the tag already exists.
+#
+# If the CLI release fails (the workflow cedar-policy-cli-release.yml, not this one, fails on the
+# CLI tag), the recovery is manual. If the failure is transient, re-run the failed jobs of that run,
+# then the failed create-releases job of this run. Otherwise, GitHub runs the workflow file and
+# Cargo.toml of the tagged commit, so re-running that workflow or fixing 'main' does not help, and
+# re-running this workflow fails on the existing tags. CI does not build the release targets, so
+# this can happen on platform issues (e.g. 4.15.0, on a runner label GitHub stopped supporting).
+# In that case:
+# 1. Merge the fix into the release branch (and into 'main' for the next release).
+# 2. Check that the failed run left no CLI release, draft or not, and delete it if it did.
+# 3. Delete the CLI tag and push it again on the new head of the release branch. This triggers
+#    cedar-policy-cli-release.yml again.
+# 4. Re-run the failed create-releases job of this workflow's run. It waits for the new CLI release
+#    run and then sets the latest release. Re-runs are possible for 30 days after the run.
+# The CLI tag is then on another commit than the core tag, so if the crates are not published yet,
+# publish.yml can no longer use target 'all': publish with 'core', 'symcc' and 'cli' separately.
 name: Create release tags and GitHub releases
 on:
     workflow_dispatch:
