@@ -41,8 +41,6 @@ jobs:
         outputs:
             sha: ${{ steps.head.outputs.sha }}
             tags: ${{ steps.inputs.outputs.tags }}
-            previous_latest: ${{ steps.latest.outputs.tag }}
-            make_latest: ${{ steps.latest.outputs.make_latest }}
         steps:
             # Check that this workflow was triggered from the 'main' branch.
             - name: Validate branch
@@ -163,25 +161,6 @@ jobs:
                   GH_TOKEN: ${{ github.token }}
                   SHA: ${{ steps.head.outputs.sha }}
                   TAGS: ${{ steps.inputs.outputs.tags }}
-            # Recorded before any tag exists, so that the CLI release that cargo-dist creates
-            # cannot have replaced it yet. See "Set the latest release" below.
-            # The core release is made latest only if its version is at least as high as every
-            # existing core tag, so a patch to an older minor does not become latest.
-            - name: Record the current latest release
-              id: latest
-              run: |
-                  TAG=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || true)
-                  echo "Current latest release: ${TAG:-none}"
-                  echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-                  MAKE_LATEST=false
-                  if [[ -n "$CORE_VERSION" ]]; then
-                      MAKE_LATEST=$(python3 __main/.github/scripts/release-tags.py is-newest-core "$CORE_VERSION")
-                  fi
-                  echo "Make the core release latest: $MAKE_LATEST"
-                  echo "make_latest=$MAKE_LATEST" >> "$GITHUB_OUTPUT"
-              env:
-                  GH_TOKEN: ${{ github.token }}
-                  CORE_VERSION: ${{ inputs.core_version }}
             # A symcc section may have no entries: symcc gets a patch release with no changes of
             # its own when it is bumped for a core dependency change (e.g. 0.8.1, 0.5.3).
             - name: Check changelog sections on main
@@ -240,34 +219,36 @@ jobs:
                       cedar-policy/CHANGELOG.md
                       cedar-policy-symcc/CHANGELOG.md
             # An existing release is left as is, so a re-run does not overwrite edited notes.
+            # No release is made latest here; "Set the latest release" does that at the end.
             - name: Create core and symcc releases
+              id: create
               run: |
                   create_release() {
-                      local tag="$1" changelog="$2" version="$3" intro="$4" latest="$5" allow_empty="${6:-}"
+                      local tag="$1" changelog="$2" version="$3" intro="$4" allow_empty="${5:-}"
                       if gh release view "$tag" > /dev/null 2>&1; then
                           echo "::notice::A release for $tag already exists; nothing to do for it."
                           return
                       fi
                       python3 .github/scripts/release-tags.py release-notes "$changelog" "$version" "$intro" $allow_empty > "$RUNNER_TEMP/notes-$tag.md"
-                      gh release create "$tag" --verify-tag --title "$tag" --notes-file "$RUNNER_TEMP/notes-$tag.md" --latest="$latest"
-                      echo "Created release $tag (latest: $latest)"
+                      gh release create "$tag" --verify-tag --title "$tag" --notes-file "$RUNNER_TEMP/notes-$tag.md" --latest=false
+                      echo "Created release $tag"
                   }
                   if [[ -n "$CORE_VERSION" ]]; then
                       create_release "v$CORE_VERSION" cedar-policy/CHANGELOG.md "$CORE_VERSION" \
-                          "Release $CORE_VERSION, available on crates.io" "$MAKE_LATEST"
+                          "Release $CORE_VERSION, available on crates.io"
                   fi
                   if [[ -n "$SYMCC_VERSION" ]]; then
                       create_release "cedar-policy-symcc-v$SYMCC_VERSION" cedar-policy-symcc/CHANGELOG.md "$SYMCC_VERSION" \
-                          "Release $SYMCC_VERSION of cedar-policy-symcc, available on crates.io" false --allow-empty
+                          "Release $SYMCC_VERSION of cedar-policy-symcc, available on crates.io" --allow-empty
                   fi
               env:
                   GH_TOKEN: ${{ github.token }}
                   CORE_VERSION: ${{ inputs.core_version }}
                   SYMCC_VERSION: ${{ inputs.symcc_version }}
-                  MAKE_LATEST: ${{ needs.validate.outputs.make_latest }}
-            # cargo-dist creates the CLI release without --latest, so GitHub marks it latest when
-            # its version is the highest (it has the same version as core and is created later).
-            # Waiting for it lets the next step set the latest release afterwards.
+            # cargo-dist creates the CLI release without --latest, and the API then defaults to
+            # make_latest=true, so the CLI release becomes latest when it is published.
+            # Waiting for the CLI release run lets the next step set the latest release afterwards.
+            # A successful run takes about 30 minutes (43967777233 for 4.15.0 took 31).
             - name: Wait for the CLI release
               if: inputs.cli_version != ''
               run: |
@@ -288,39 +269,40 @@ jobs:
                   fi
                   URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$RUN_ID"
                   echo "Watching $URL"
-                  if ! gh run watch "$RUN_ID" --exit-status --interval 60 > /dev/null; then
-                      echo "::error::The CLI release run for $TAG failed: $URL. The latest release was not checked; re-run this job after fixing the CLI release."
+                  STATUS=0
+                  timeout "$WAIT_MINUTES"m gh run watch "$RUN_ID" --exit-status --interval 60 > /dev/null || STATUS=$?
+                  if [[ $STATUS -eq 124 ]]; then
+                      echo "::error::The CLI release run for $TAG is still running after $WAIT_MINUTES minutes: $URL. It can still make the CLI release latest; re-run this job once that run has finished."
+                      exit 1
+                  elif [[ $STATUS -ne 0 ]]; then
+                      echo "::error::The CLI release run for $TAG failed: $URL."
                       exit 1
                   fi
                   echo "::notice::The CLI release run for $TAG succeeded: $URL"
               env:
                   GH_TOKEN: ${{ github.token }}
                   CLI_VERSION: ${{ inputs.cli_version }}
-            # The core release if it is the newest core version (see "Record the current latest release"),
-            # otherwise whatever was latest before this run.
+                  WAIT_MINUTES: 90
+            # The latest release is always the core release with the highest version, never a symcc
+            # or CLI release. This also runs when the CLI release run failed: that run can no longer
+            # publish a release, so the latest release set here stays.
             - name: Set the latest release
+              if: ${{ !cancelled() && steps.create.outcome == 'success' }}
               run: |
-                  if [[ -n "$CORE_VERSION" && "$MAKE_LATEST" == "true" ]]; then
-                      TARGET="v$CORE_VERSION"
-                  else
-                      TARGET="$PREVIOUS_LATEST"
-                  fi
+                  TARGET=$(python3 .github/scripts/release-tags.py highest-core-release)
                   if [[ -z "$TARGET" ]]; then
-                      echo "::notice::There was no latest release before this run and the core release is not the newest; leaving it to GitHub."
+                      echo "::notice::There is no core release; leaving the latest release to GitHub."
                       exit 0
                   fi
-                  CURRENT=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+                  CURRENT=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || true)
                   if [[ "$CURRENT" == "$TARGET" ]]; then
                       echo "::notice::$TARGET is already the latest release."
                       exit 0
                   fi
                   gh release edit "$TARGET" --latest
-                  echo "::notice::Marked $TARGET as the latest release (it was $CURRENT)."
+                  echo "::notice::Marked $TARGET as the latest release (it was ${CURRENT:-none})."
               env:
                   GH_TOKEN: ${{ github.token }}
-                  CORE_VERSION: ${{ inputs.core_version }}
-                  MAKE_LATEST: ${{ needs.validate.outputs.make_latest }}
-                  PREVIOUS_LATEST: ${{ needs.validate.outputs.previous_latest }}
             - name: Summary
               if: always()
               run: |

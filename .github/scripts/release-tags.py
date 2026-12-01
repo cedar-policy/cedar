@@ -6,7 +6,7 @@ Usage:
     release-tags.py check-tags <sha> <tag>...
     release-tags.py create-tags <sha> <tag>...
     release-tags.py release-notes <changelog> <version> <intro> [--allow-empty]
-    release-tags.py is-newest-core <version>
+    release-tags.py highest-core-release
 
 check-ci       Finds the merged PR that produced <sha> and checks that all check runs and
                commit statuses on that PR's head commit succeeded (or were skipped or neutral).
@@ -19,10 +19,9 @@ release-notes  Prints <intro>, a blank line, then the body of the `## [<version>
                <changelog>. Fails if there is no such section. Also fails if the section has
                no entries (only the language version line), unless --allow-empty is given, in
                which case it warns.
-is-newest-core Prints `true` if <version> is at least as high as the version of every existing
-               core tag v<MAJOR>.<MINOR>.<PATCH>, and `false` otherwise (e.g. for a patch to an
-               older minor). "At least as high" makes a re-run, where v<version> already
-               exists, print the same answer as the first run.
+highest-core-release
+               Prints the tag of the published core release v<MAJOR>.<MINOR>.<PATCH> with the
+               highest version, ignoring drafts and prereleases. Prints nothing if there is none.
 
 The GitHub commands use $GITHUB_REPOSITORY, $GITHUB_API_URL and the token in $GH_TOKEN.
 """
@@ -192,24 +191,20 @@ def release_notes(changelog, version, intro, allow_empty):
     print(f"{intro}\n\n{body}")
 
 
-def is_newest_core(version):
-    def parse(v):
-        m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", v)
-        return tuple(int(x) for x in m.groups()) if m else None
-
-    wanted = parse(version)
-    if wanted is None:
-        fail(f"invalid core version {version}")
-    # Lists every ref under refs/tags/ starting with "v"; this endpoint is not paginated.
-    refs = api_ok("GET", f"/repos/{repo()}/git/matching-refs/tags/v")
-    existing = [parse(r["ref"].removeprefix("refs/tags/v")) for r in refs]
-    existing = [v for v in existing if v is not None]
-    newest = max(existing, default=None)
-    if newest is None:
-        print("::notice::There is no core tag yet.", file=sys.stderr)
-    else:
-        print(f"Highest existing core tag: v{'.'.join(map(str, newest))}", file=sys.stderr)
-    print("true" if newest is None or wanted >= newest else "false")
+def highest_core_release():
+    versions = {}
+    page = 1
+    while True:
+        releases = api_ok("GET", f"/repos/{repo()}/releases?per_page=100&page={page}")
+        for r in releases:
+            m = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", r["tag_name"])
+            if m and not r["draft"] and not r["prerelease"]:
+                versions[tuple(int(x) for x in m.groups())] = r["tag_name"]
+        if len(releases) < 100:
+            break
+        page += 1
+    if versions:
+        print(versions[max(versions)])
 
 
 def main():
@@ -225,8 +220,8 @@ def main():
         create_tags(rest[0], rest[1:])
     elif cmd == "release-notes" and len(rest) in (3, 4) and (len(rest) == 3 or rest[3] == "--allow-empty"):
         release_notes(*rest[:3], allow_empty=len(rest) == 4)
-    elif cmd == "is-newest-core" and len(rest) == 1:
-        is_newest_core(rest[0])
+    elif cmd == "highest-core-release" and not rest:
+        highest_core_release()
     else:
         fail(f"invalid arguments: {' '.join(args)}\n{__doc__}")
 
