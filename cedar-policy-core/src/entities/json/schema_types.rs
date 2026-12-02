@@ -20,8 +20,16 @@ use smol_str::SmolStr;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+/// The number of type constructors `Debug` and `Display` print for a schema or
+/// validator type. Types that share common types can be exponentially larger
+/// than the schema.
+pub(crate) const DISPLAY_NODE_BUDGET: usize = 1000;
+
+/// Printed in place of the constructors beyond `DISPLAY_NODE_BUDGET`.
+pub(crate) const DISPLAY_TRUNCATED: &str = "<truncated>";
+
 /// Possible types that schema-based parsing can expect for Cedar values.
-#[derive(Debug, Hash, PartialEq, Eq, Clone)]
+#[derive(Hash, PartialEq, Eq, Clone)]
 pub enum SchemaType {
     /// Boolean
     Bool,
@@ -59,7 +67,7 @@ pub enum SchemaType {
 }
 
 /// Attribute type structure used in [`SchemaType`]
-#[derive(Debug, Hash, PartialEq, Eq, Clone)]
+#[derive(Hash, PartialEq, Eq, Clone)]
 pub struct AttributeType {
     /// Type of the attribute
     pub(crate) attr_type: Arc<SchemaType>,
@@ -146,11 +154,39 @@ impl From<SchemaType> for Type {
 
 impl std::fmt::Display for SchemaType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut budget = DISPLAY_NODE_BUDGET;
+        self.fmt_bounded(f, &mut budget)
+    }
+}
+
+// Same as `Display`. A derived `Debug` prints the expansion.
+impl std::fmt::Debug for SchemaType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
+    }
+}
+
+impl std::fmt::Debug for AttributeType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
+    }
+}
+
+impl SchemaType {
+    fn fmt_bounded(&self, f: &mut std::fmt::Formatter<'_>, budget: &mut usize) -> std::fmt::Result {
+        if *budget == 0 {
+            return write!(f, "{DISPLAY_TRUNCATED}");
+        }
+        *budget -= 1;
         match self {
             Self::Bool => write!(f, "bool"),
             Self::Long => write!(f, "long"),
             Self::String => write!(f, "string"),
-            Self::Set { element_ty } => write!(f, "[{element_ty}]"),
+            Self::Set { element_ty } => {
+                write!(f, "[")?;
+                element_ty.fmt_bounded(f, budget)?;
+                write!(f, "]")
+            }
             Self::EmptySet => write!(f, "[]"),
             Self::Record { attrs, open_attrs } => {
                 write!(f, "{{ ")?;
@@ -162,7 +198,8 @@ impl std::fmt::Display for SchemaType {
                     .sorted_unstable_by_key(|(k, _)| SmolStr::clone(k))
                     .enumerate()
                 {
-                    write!(f, "{k:?} => {v}")?;
+                    write!(f, "{k:?} => ")?;
+                    v.fmt_bounded(f, budget)?;
                     if i < (attrs.len() - 1) {
                         write!(f, ", ")?;
                     }
@@ -181,15 +218,22 @@ impl std::fmt::Display for SchemaType {
 
 impl std::fmt::Display for AttributeType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut budget = DISPLAY_NODE_BUDGET;
+        self.fmt_bounded(f, &mut budget)
+    }
+}
+
+impl AttributeType {
+    fn fmt_bounded(&self, f: &mut std::fmt::Formatter<'_>, budget: &mut usize) -> std::fmt::Result {
         write!(
             f,
-            "({}) {}",
+            "({}) ",
             if self.required {
                 "required"
             } else {
                 "optional"
             },
-            self.attr_type
-        )
+        )?;
+        self.attr_type.fmt_bounded(f, budget)
     }
 }

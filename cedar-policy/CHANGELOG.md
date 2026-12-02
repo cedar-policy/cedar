@@ -33,6 +33,8 @@ Cedar Language Version: TBD
 - Parse errors suggest `&&` and `||` for mistaken logical operators `and`, `or`, `&`, and `|` (#944).
 - `Debug` for `PolicySet` now prints each policy and template as Cedar text keyed by id, and the template of each
   template-linked policy, instead of the internal representation with its source locations (#1254).
+- `Debug` for `Schema` and for errors from parsing entities and contexts against a schema prints types in the same
+  syntax as `Display` instead of their internal representation.
 
 ### Fixed
 
@@ -42,6 +44,9 @@ Cedar Language Version: TBD
 - Added calls to `stacker` to guard against stack overflows when computing the transitive closure of a deep entity hierarchy (#2718).
 - Schema errors list undefined types in lexicographic order by their displayed names. The first name
   determines the help message and source location (#833).
+- Validation, parsing entities and contexts against a schema, and `Display` and `Debug` of schema types no
+  longer take time or space exponential in the size of a schema whose common types refer to each other, as in
+  `type T1 = { a: T0, b: T0 }; type T2 = { a: T1, b: T1 }; ...`. Types print at most 1000 constructors.
 
 ## [4.15.0] - 2026-11-16
 
