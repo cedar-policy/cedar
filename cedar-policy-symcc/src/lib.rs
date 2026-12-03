@@ -15,6 +15,10 @@
  */
 
 #![warn(missing_docs)]
+// rustdoc does not read RUSTFLAGS, so the `-D warnings` that CI sets there never reaches
+// doc tests. Deny warnings here so an example that uses a deprecated API fails to build.
+// Setting `doc(test(attr(..)))` drops rustdoc's default `allow(unused)`, so keep it.
+#![doc(test(attr(deny(warnings), allow(unused))))]
 #![doc = include_str!("../README.md")]
 
 pub mod err;
