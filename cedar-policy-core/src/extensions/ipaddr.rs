@@ -249,8 +249,18 @@ impl ExtensionValue for IPAddr {
 
     /// The canonical representation of an IP Address formats the IP address string
     /// argument of the `ip` extension.
+    ///
+    /// `ip()` rejects IPv4 embedded in IPv6 in mixed notation, which is how
+    /// `std::net::Ipv6Addr` prints IPv4-mapped addresses (`::ffff:255.0.0.1`),
+    /// so those are printed in hexadecimal (`::ffff:ff00:1`) instead.
     fn canonical_repr(&self) -> (Name, Vec<crate::ast::RestrictedExpr>) {
-        let repr = self.to_string();
+        let repr = match self.addr {
+            std::net::IpAddr::V6(a) if a.to_ipv4_mapped().is_some() => {
+                let [.., hi, lo] = a.segments();
+                format!("::ffff:{hi:x}:{lo:x}/{}", self.prefix)
+            }
+            _ => self.to_string(),
+        };
         (
             names::IP_FROM_STR_NAME.clone(),
             vec![crate::ast::RestrictedExpr::val(repr)],
