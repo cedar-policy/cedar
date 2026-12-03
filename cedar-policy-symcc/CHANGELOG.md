@@ -7,11 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Cedar Language Version: TBD
+### Changed
+
+- **BREAKING**: `DatetimeError::ChronoParseError` now wraps the `ParseError` type from the copy of `chrono`
+  vendored in `cedar-policy-core`.
+## [0.9.1] - 2026-11-25
+
+Cedar Language Version: 4.7
 
 ### Changed
 
-- Changed IP address ordering (via `Ord` and `PartialOrd`). A prefix-less address is now greater 
+- Improved symbolic compilation performance:
+  - Less work is done on trivial transitivity constraints (#2703).
+  - `Term`/`TermType` comparisons short-circuit for pointer-identical values (#2595).
+  - Terms with a constant value no longer contribute to the footprint (#2708) and the footprint only includes the left operands of `in` (#2709), allowing for substantially fewer transitivity and acyclicity constraints on some queries.
+- Set literals are now encoded with `set.union` of singletons instead of nested `set.insert` (#2717).
+
+## [0.9.0] - 2026-11-16
+
+Cedar Language Version: 4.7
+
+### Changed
+
+- **BREAKING**: `CompiledPolicy::compile()` and `CompiledPolicySet::compile()` now require a
+  `CompiledSchema` parameter instead of a `Schema`. This avoids redundant symbolic entity computation
+  when compiling multiple policies or policy sets with the same schema. The overhead of creating
+  a `CompiledSchema` is minimal, and it enables efficient reuse of precomputed symbolic entities (#2467).
+
+## [0.8.1] - 2026-11-02
+
+Cedar Language Version: 4.6
+
+## [0.8.0] - 2026-10-17
+
+Cedar Language Version: 4.6
+
+### Changed
+
+- Changed IP address ordering (via `Ord` and `PartialOrd`). A prefix-less address is now greater
   than an otherwise equivalent address with a prefix (#2571).
 
 ## [0.7.0] - 2026-09-15

@@ -332,6 +332,7 @@ pub fn entity_decl(
         attributes: attrs.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
         tags: None,
         enum_choices: vec![],
+        external: false,
     }
 }
 
@@ -348,6 +349,7 @@ pub fn entity_decl_full(
         attributes: attrs.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
         tags,
         enum_choices: vec![],
+        external: false,
     }
 }
 
@@ -356,6 +358,7 @@ pub fn schema(entity_decls: impl IntoIterator<Item = models::EntityDecl>) -> mod
     models::Schema {
         entity_decls: entity_decls.into_iter().collect(),
         action_decls: vec![],
+        type_defs: vec![],
     }
 }
 
@@ -367,6 +370,7 @@ pub fn schema_full(
     models::Schema {
         entity_decls: entity_decls.into_iter().collect(),
         action_decls: action_decls.into_iter().collect(),
+        type_defs: vec![],
     }
 }
 
@@ -386,5 +390,6 @@ pub fn action_decl(
             .into_iter()
             .map(|(k, v)| (k.to_string(), v))
             .collect(),
+        external: false,
     }
 }

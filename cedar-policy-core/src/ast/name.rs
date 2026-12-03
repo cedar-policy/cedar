@@ -244,12 +244,12 @@ impl FromNormalizedStr for InternalName {
         if VALID_NAME_REGEX.is_match(s) {
             let path_parts: Vec<&str> = s.split("::").collect();
             // unlike a `Name`, an `InternalName` may contain `__cedar`
-            if !path_parts.iter().any(|s| RESERVED_KEYWORDS.contains(s)) {
+            if !path_parts.iter().copied().any(is_reserved_keyword) {
                 if let Some((last, prefix)) = path_parts.split_last() {
                     return Ok(InternalName::new(
                         Id::new_unchecked(*last),
                         prefix.iter().map(|part| Id::new_unchecked(*part)),
-                        Some(Loc::new(0..(s.len()), s.into())),
+                        Some(Loc::new(0..(s.len()), s)),
                     ));
                 }
             }
@@ -483,6 +483,13 @@ pub(crate) fn is_normalized_any_ident(s: &str) -> bool {
     VALID_ANY_IDENT_REGEX.is_match(s)
 }
 
+/// Is `s` a reserved keywords
+///
+/// These are the identifiers which an [`Id`] cannot be
+pub(crate) fn is_reserved_keyword(s: &str) -> bool {
+    RESERVED_KEYWORDS.contains(s)
+}
+
 impl FromNormalizedStr for Name {
     fn from_normalized_str(s: &str) -> Result<Self, ParseErrors> {
         if !VALID_NAME_REGEX.is_match(s) {
@@ -498,7 +505,7 @@ impl FromNormalizedStr for Name {
             Ok(Self(InternalName::new(
                 Id::new_unchecked(*last),
                 prefix.iter().map(|part| Id::new_unchecked(*part)),
-                Some(Loc::new(0..(s.len()), s.into())),
+                Some(Loc::new(0..(s.len()), s)),
             )))
         } else {
             Err(Self::parse_err_from_str(s))
@@ -599,7 +606,7 @@ impl Name {
                         src: s.to_string(),
                         normalized_src,
                     },
-                    Some(Loc::new(diff_byte, s.into())),
+                    Some(Loc::new(diff_byte, s)),
                 )))
             }
         }
@@ -624,7 +631,7 @@ impl From<ReservedNameError> for ParseError {
             value.clone().into(),
             value.0.loc.clone().or_else(|| {
                 let name_str = value.0.to_string();
-                Some(Loc::new(0..(name_str.len()), name_str.into()))
+                Some(Loc::new(0..(name_str.len()), name_str))
             }),
         ))
     }

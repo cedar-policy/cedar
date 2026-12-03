@@ -19,10 +19,21 @@ package cedar_policy_validator;
 
 import "core.proto";
 
-// the protobuf Schema message describes a complete schema.
+// the protobuf Schema message describes a schema, which may be incomplete:
+// see the `external` field on EntityDecl and ActionDecl.
+//
+// `type_ref = i` refers to `type_defs[i]`, and the type in `type_defs[i]`
+// may only refer to `type_defs[j]` for `j < i`. The schema a message denotes
+// is the expansion obtained by replacing every `type_ref` with the type it
+// refers to. The Rust reader also rejects expansions deeper than prost's
+// recursion limit, which bounds messages without `type_ref`s.
+//
+// This does not interfere with incomplete schemas, as `external` declarations
+// have no types. The Rust writer only puts records in `type_defs`.
 message Schema {
     repeated EntityDecl entity_decls = 1;
     repeated ActionDecl action_decls = 2;
+    repeated Type type_defs = 3;
 }
 
 // the protobuf EntityDecl message contains all of the schema's
@@ -33,6 +44,9 @@ message EntityDecl {
     map<string, AttributeType> attributes = 3;
     optional Type tags = 5;
     repeated string enum_choices = 6;
+    // True for an external declaration, whose shape is unknown. Defaults to
+    // false for messages written before this field existed.
+    bool external = 7;
 }
 
 // the protobuf ActionDecl message contains all of the schema's
@@ -43,6 +57,9 @@ message ActionDecl {
     map<string, AttributeType> context = 4;
     repeated cedar_policy_core.Name principal_types = 5;
     repeated cedar_policy_core.Name resource_types = 6;
+    // True for an external declaration, whose appliesTo is unknown. Defaults
+    // to false for messages written before this field existed.
+    bool external = 7;
 }
 
 message Type {
@@ -58,6 +75,8 @@ message Type {
         Record record = 4;
         // Extension type
         cedar_policy_core.Name ext = 5;
+        // `Schema.type_defs[type_ref]`
+        uint32 type_ref = 6;
     }
 
     enum Prim {

@@ -70,7 +70,7 @@ pub(crate) mod constants {
 
     // Global regex, initialized at first use
     pub static DECIMAL_REGEX: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^(-?\d+)\.(\d+)$").unwrap());
+        LazyLock::new(|| Regex::new(r"^(-?[0-9]+)\.([0-9]+)$").unwrap());
 }
 
 /// Help message to display when a String was provided where a decimal value was expected.
@@ -143,7 +143,11 @@ impl Decimal {
         let l = checked_mul_pow(l, NUM_DIGITS)?;
 
         // convert the fractional component to i64 and multiply by `10 ^ (NUM_DIGITS - len)`
-        let len: u32 = r_str.len().try_into().map_err(|_| Error::Overflow)?;
+        let len: u32 = r_str
+            .chars()
+            .count()
+            .try_into()
+            .map_err(|_| Error::Overflow)?;
         if NUM_DIGITS < len {
             return Err(Error::TooManyDigits(str.as_ref().to_string()));
         }
@@ -415,84 +419,84 @@ mod tests {
 
         // valid decimal strings
         assert_decimal_valid(
-            eval.interpret_inline_policy(&parse_expr(r#"decimal("1.0")"#).expect("parsing error")),
+            eval.interpret_static_policy(&parse_expr(r#"decimal("1.0")"#).expect("parsing error")),
         );
         assert_decimal_valid(
-            eval.interpret_inline_policy(&parse_expr(r#"decimal("-1.0")"#).expect("parsing error")),
+            eval.interpret_static_policy(&parse_expr(r#"decimal("-1.0")"#).expect("parsing error")),
         );
         assert_decimal_valid(
-            eval.interpret_inline_policy(
+            eval.interpret_static_policy(
                 &parse_expr(r#"decimal("123.456")"#).expect("parsing error"),
             ),
         );
         assert_decimal_valid(
-            eval.interpret_inline_policy(
+            eval.interpret_static_policy(
                 &parse_expr(r#"decimal("0.1234")"#).expect("parsing error"),
             ),
         );
         assert_decimal_valid(
-            eval.interpret_inline_policy(
+            eval.interpret_static_policy(
                 &parse_expr(r#"decimal("-0.0123")"#).expect("parsing error"),
             ),
         );
         assert_decimal_valid(
-            eval.interpret_inline_policy(&parse_expr(r#"decimal("55.1")"#).expect("parsing error")),
+            eval.interpret_static_policy(&parse_expr(r#"decimal("55.1")"#).expect("parsing error")),
         );
-        assert_decimal_valid(eval.interpret_inline_policy(
+        assert_decimal_valid(eval.interpret_static_policy(
             &parse_expr(r#"decimal("-922337203685477.5808")"#).expect("parsing error"),
         ));
 
         // weird, but ok
         assert_decimal_valid(
-            eval.interpret_inline_policy(
+            eval.interpret_static_policy(
                 &parse_expr(r#"decimal("00.000")"#).expect("parsing error"),
             ),
         );
 
         // invalid decimal strings
         assert_decimal_err(
-            eval.interpret_inline_policy(&parse_expr(r#"decimal("1234")"#).expect("parsing error")),
+            eval.interpret_static_policy(&parse_expr(r#"decimal("1234")"#).expect("parsing error")),
         );
         assert_decimal_err(
-            eval.interpret_inline_policy(&parse_expr(r#"decimal("1.0.")"#).expect("parsing error")),
+            eval.interpret_static_policy(&parse_expr(r#"decimal("1.0.")"#).expect("parsing error")),
         );
         assert_decimal_err(
-            eval.interpret_inline_policy(&parse_expr(r#"decimal("1.")"#).expect("parsing error")),
+            eval.interpret_static_policy(&parse_expr(r#"decimal("1.")"#).expect("parsing error")),
         );
         assert_decimal_err(
-            eval.interpret_inline_policy(&parse_expr(r#"decimal(".1")"#).expect("parsing error")),
+            eval.interpret_static_policy(&parse_expr(r#"decimal(".1")"#).expect("parsing error")),
         );
         assert_decimal_err(
-            eval.interpret_inline_policy(&parse_expr(r#"decimal("1.a")"#).expect("parsing error")),
+            eval.interpret_static_policy(&parse_expr(r#"decimal("1.a")"#).expect("parsing error")),
         );
         assert_decimal_err(
-            eval.interpret_inline_policy(&parse_expr(r#"decimal("-.")"#).expect("parsing error")),
+            eval.interpret_static_policy(&parse_expr(r#"decimal("-.")"#).expect("parsing error")),
         );
 
         // overflows
-        assert_decimal_err(eval.interpret_inline_policy(
+        assert_decimal_err(eval.interpret_static_policy(
             &parse_expr(r#"decimal("1000000000000000.0")"#).expect("parsing error"),
         ));
-        assert_decimal_err(eval.interpret_inline_policy(
+        assert_decimal_err(eval.interpret_static_policy(
             &parse_expr(r#"decimal("922337203685477.5808")"#).expect("parsing error"),
         ));
-        assert_decimal_err(eval.interpret_inline_policy(
+        assert_decimal_err(eval.interpret_static_policy(
             &parse_expr(r#"decimal("-922337203685477.5809")"#).expect("parsing error"),
         ));
-        assert_decimal_err(eval.interpret_inline_policy(
+        assert_decimal_err(eval.interpret_static_policy(
             &parse_expr(r#"decimal("-922337203685478.0")"#).expect("parsing error"),
         ));
 
         // too many digits after the decimal point
         assert_decimal_err(
-            eval.interpret_inline_policy(
+            eval.interpret_static_policy(
                 &parse_expr(r#"decimal("0.12345")"#).expect("parsing error"),
             ),
         );
 
         // still an error, even if the extra digits are 0
         assert_decimal_err(
-            eval.interpret_inline_policy(
+            eval.interpret_static_policy(
                 &parse_expr(r#"decimal("0.00000")"#).expect("parsing error"),
             ),
         );
@@ -519,49 +523,49 @@ mod tests {
 
         // a, b, c are all equal
         assert_eq!(
-            eval.interpret_inline_policy(&Expr::is_eq(a.clone(), a.clone())),
+            eval.interpret_static_policy(&Expr::is_eq(a.clone(), a.clone())),
             Ok(Value::from(true))
         );
         assert_eq!(
-            eval.interpret_inline_policy(&Expr::is_eq(a.clone(), b.clone())),
+            eval.interpret_static_policy(&Expr::is_eq(a.clone(), b.clone())),
             Ok(Value::from(true))
         );
         assert_eq!(
-            eval.interpret_inline_policy(&Expr::is_eq(b.clone(), c.clone())),
+            eval.interpret_static_policy(&Expr::is_eq(b.clone(), c.clone())),
             Ok(Value::from(true))
         );
         assert_eq!(
-            eval.interpret_inline_policy(&Expr::is_eq(c, a.clone())),
+            eval.interpret_static_policy(&Expr::is_eq(c, a.clone())),
             Ok(Value::from(true))
         );
 
         // d, e are distinct
         assert_eq!(
-            eval.interpret_inline_policy(&Expr::is_eq(b, d.clone())),
+            eval.interpret_static_policy(&Expr::is_eq(b, d.clone())),
             Ok(Value::from(false))
         );
         assert_eq!(
-            eval.interpret_inline_policy(&Expr::is_eq(a.clone(), e.clone())),
+            eval.interpret_static_policy(&Expr::is_eq(a.clone(), e.clone())),
             Ok(Value::from(false))
         );
         assert_eq!(
-            eval.interpret_inline_policy(&Expr::is_eq(d, e)),
+            eval.interpret_static_policy(&Expr::is_eq(d, e)),
             Ok(Value::from(false))
         );
 
         // f (0.0) and g (-0.0) are equal
         assert_eq!(
-            eval.interpret_inline_policy(&Expr::is_eq(f, g)),
+            eval.interpret_static_policy(&Expr::is_eq(f, g)),
             Ok(Value::from(true))
         );
 
         // other types are not equal
         assert_eq!(
-            eval.interpret_inline_policy(&Expr::is_eq(a.clone(), Expr::val("123.0"))),
+            eval.interpret_static_policy(&Expr::is_eq(a.clone(), Expr::val("123.0"))),
             Ok(Value::from(false))
         );
         assert_eq!(
-            eval.interpret_inline_policy(&Expr::is_eq(a, Expr::val(1))),
+            eval.interpret_static_policy(&Expr::is_eq(a, Expr::val(1))),
             Ok(Value::from(false))
         );
     }
@@ -575,7 +579,7 @@ mod tests {
 
         for ((l, r), res) in tests {
             assert_eq!(
-                eval.interpret_inline_policy(&Expr::call_extension_fn(
+                eval.interpret_static_policy(&Expr::call_extension_fn(
                     Name::parse_unqualified_name(op).expect("should be a valid identifier"),
                     vec![l, r]
                 )),
@@ -641,7 +645,7 @@ mod tests {
         let eval = Evaluator::new(request, &entities, &exts);
 
         assert_matches!(
-            eval.interpret_inline_policy(
+            eval.interpret_static_policy(
                 &parse_expr(r#"decimal("1.23") < decimal("1.24")"#).expect("parsing error")
             ),
             Err(EvaluationError::TypeError(evaluation_errors::TypeError { expected, actual, advice, .. })) => {
@@ -654,7 +658,7 @@ mod tests {
             }
         );
         assert_matches!(
-            eval.interpret_inline_policy(
+            eval.interpret_static_policy(
                 &parse_expr(r#"decimal("-1.23").lessThan("1.23")"#).expect("parsing error")
             ),
             Err(EvaluationError::TypeError(evaluation_errors::TypeError { expected, actual, advice, .. })) => {
@@ -670,14 +674,14 @@ mod tests {
         parse_expr(r#"lessThan(decimal("-1.23"), decimal("1.23"))"#).expect_err("should fail");
 
         assert_eq!(
-            eval.interpret_inline_policy(
+            eval.interpret_static_policy(
                 &parse_expr(r#"decimal("-0.23") != decimal("0.23")"#).expect("parsing error")
             ),
             Ok(true.into())
         );
 
         assert_eq!(
-            eval.interpret_inline_policy(
+            eval.interpret_static_policy(
                 &parse_expr(r#"decimal("-0.0001").lessThan(decimal("0.0"))"#)
                     .expect("parsing error")
             ),
@@ -685,7 +689,7 @@ mod tests {
         );
 
         assert_eq!(
-            eval.interpret_inline_policy(
+            eval.interpret_static_policy(
                 &parse_expr(r#"decimal("-0.0023").lessThan(decimal("-0.23"))"#)
                     .expect("parsing error")
             ),
@@ -693,7 +697,7 @@ mod tests {
         );
 
         assert_eq!(
-            eval.interpret_inline_policy(
+            eval.interpret_static_policy(
                 &parse_expr(r#"decimal("-1.0000").lessThan(decimal("-0.9999"))"#)
                     .expect("parsing error")
             ),
@@ -714,5 +718,47 @@ mod tests {
         check_round_trip("123.4560");
         check_round_trip("-123.4560");
         check_round_trip("0.0");
+    }
+
+    #[test]
+    fn decimal_non_ascii_digits_fail_parse() {
+        let ext_array = [extension()];
+        let exts = Extensions::specific_extensions(&ext_array).unwrap();
+        let request = basic_request();
+        let entities = basic_entities();
+        let eval = Evaluator::new(request, &entities, &exts);
+
+        for input in [
+            "0.\u{0661}",                 // Arabic-Indic digit one in fractional part
+            "\u{0661}.0",                 // Arabic-Indic digit one in integer part
+            "-\u{0661}.\u{0662}",         // negative with Arabic-Indic digits
+            "0.\u{0661}\u{0662}\u{0663}", // 3 multi-byte fractional digits (6 bytes > NUM_DIGITS)
+            "0.\u{0967}",                 // Devanagari digit one
+            "1.\u{FF12}",                 // Fullwidth digit two
+            "0.\u{1D7CF}",                // Mathematical bold digit one (4-byte UTF-8)
+        ] {
+            assert_matches!(Decimal::from_str(input), Err(Error::FailedParse(s)) => {
+                assert_eq!(s, input);
+            });
+
+            let expr = parse_expr(&format!(r#"decimal("{input}")"#)).expect("parsing error");
+            assert_matches!(
+                eval.interpret_static_policy(&expr),
+                Err(EvaluationError::FailedExtensionFunctionExecution(
+                    evaluation_errors::ExtensionFunctionExecutionError {
+                        extension_name,
+                        msg,
+                        ..
+                    }
+                )) => {
+                    assert_eq!(
+                        extension_name,
+                        Name::parse_unqualified_name("decimal")
+                            .expect("should be a valid identifier")
+                    );
+                    assert_eq!(msg, format!("`{input}` is not a well-formed decimal value"));
+                }
+            );
+        }
     }
 }

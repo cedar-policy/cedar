@@ -105,24 +105,40 @@ impl Validator {
         })
     }
 
-    /// Generate `UnrecognizedEntityType` error for
-    /// every entity type in the slot environment that is not in the schema
+    /// Generate `UnrecognizedEntityType` error for every entity type in the
+    /// slot environment that is not in the schema, and `InvalidEnumEntity`
+    /// error for every entity in the slot environment that has an enumerated
+    /// entity type but an eid that is not one of the declared choices.
     pub(crate) fn validate_entity_types_in_slots<'a>(
         &'a self,
         policy_id: &'a PolicyID,
         slots: &'a SlotEnv,
     ) -> impl Iterator<Item = ValidationError> + 'a {
-        slots
-            .values()
-            .filter(|euid| !self.schema.is_known_entity_type(euid.entity_type()))
-            .map(|euid| {
-                ValidationError::unrecognized_entity_type(
+        slots.values().filter_map(move |euid| {
+            let entity_type = euid.entity_type();
+            if !self.schema.is_known_entity_type(entity_type) {
+                return Some(ValidationError::unrecognized_entity_type(
                     None,
                     policy_id.clone(),
-                    euid.entity_type().to_string(),
-                    get_suggested_entity_type(euid.entity_type(), &self.schema),
-                )
-            })
+                    entity_type.to_string(),
+                    get_suggested_entity_type(entity_type, &self.schema),
+                ));
+            }
+            if let Some(ValidatorEntityType {
+                kind: ValidatorEntityTypeKind::Enum(choices),
+                ..
+            }) = self.schema.get_entity_type(entity_type)
+            {
+                if let Err(err) = is_valid_enumerated_entity(choices, euid) {
+                    return Some(ValidationError::invalid_enum_entity(
+                        None,
+                        policy_id.clone(),
+                        err,
+                    ));
+                }
+            }
+            None
+        })
     }
 
     fn check_if_in_fixes_principal(
@@ -298,9 +314,10 @@ impl Validator {
     ) -> impl Iterator<Item = &'a ValidatorApplySpec<ast::EntityType>> + 'a {
         self.get_actions_satisfying_constraint(action_constraint)
             // Get the action type if the id string exists, and then the
-            // applies_to list.
+            // applies_to list. An external action contributes no spec.
             .filter_map(|action_id| self.schema.get_action_id(action_id))
-            .map(|action| &action.applies_to)
+            .filter_map(|action| action.defined())
+            .map(|defined| &defined.applies_to)
     }
 
     /// Get the set of actions (action entity id strings) that satisfy the
@@ -579,6 +596,7 @@ mod test {
             [(
                 foo_name.into(),
                 json_schema::ActionType {
+                    external: false,
                     applies_to: None,
                     member_of: None,
                     attributes: None,
@@ -717,6 +735,7 @@ mod test {
             [(
                 "foo_name".into(),
                 json_schema::ActionType {
+                    external: false,
                     applies_to: None,
                     member_of: None,
                     attributes: None,
@@ -754,6 +773,7 @@ mod test {
             [(
                 "Action::view".into(),
                 json_schema::ActionType {
+                    external: false,
                     applies_to: None,
                     member_of: None,
                     attributes: None,
@@ -999,6 +1019,7 @@ mod test {
             [(
                 foo_name.into(),
                 json_schema::ActionType {
+                    external: false,
                     applies_to: None,
                     member_of: None,
                     attributes: None,
@@ -1030,6 +1051,7 @@ mod test {
             [(
                 foo_name.into(),
                 json_schema::ActionType {
+                    external: false,
                     applies_to: None,
                     member_of: None,
                     attributes: None,
@@ -1061,6 +1083,7 @@ mod test {
             [(
                 foo_name.into(),
                 json_schema::ActionType {
+                    external: false,
                     applies_to: None,
                     member_of: None,
                     attributes: None,
@@ -1145,6 +1168,7 @@ mod test {
             [(
                 action_name.into(),
                 json_schema::ActionType {
+                    external: false,
                     applies_to: Some(json_schema::ApplySpec {
                         resource_types: vec![resource_type.parse().unwrap()],
                         principal_types: vec![principal_type.parse().unwrap()],
@@ -1530,6 +1554,7 @@ mod test {
                 (
                     action_name.into(),
                     json_schema::ActionType {
+                        external: false,
                         applies_to: Some(json_schema::ApplySpec {
                             resource_types: vec![resource_type.parse().unwrap()],
                             principal_types: vec![principal_type.parse().unwrap()],
@@ -1549,6 +1574,7 @@ mod test {
                 (
                     action_parent_name.into(),
                     json_schema::ActionType {
+                        external: false,
                         applies_to: None,
                         member_of: Some(vec![json_schema::ActionEntityUID::new(
                             None,
@@ -1564,6 +1590,7 @@ mod test {
                 (
                     action_grandparent_name.into(),
                     json_schema::ActionType {
+                        external: false,
                         applies_to: None,
                         member_of: Some(vec![]),
                         attributes: None,

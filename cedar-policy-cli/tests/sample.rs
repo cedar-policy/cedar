@@ -835,6 +835,42 @@ fn test_evaluate_samples(
     assert_eq!(expected, output.1, "{cmd:#?}",);
 }
 
+/// Leaving out `--entities` must give the same answer as an empty entities file:
+/// the store still gets the action entities from the schema.
+#[rstest]
+#[case(false)]
+#[case(true)]
+fn test_evaluate_action_hierarchy_from_schema(#[case] empty_entities_file: bool) {
+    let mut schema = tempfile::NamedTempFile::new().unwrap();
+    writeln!(
+        schema,
+        "entity User, File; action all; action view in [all] appliesTo {{ principal: User, resource: File }};"
+    )
+    .unwrap();
+    let mut entities = tempfile::NamedTempFile::new().unwrap();
+    writeln!(entities, "[]").unwrap();
+
+    let cmd = EvaluateArgs {
+        schema: OptionalSchemaArgs {
+            schema_file: Some(schema.path().into()),
+            schema_format: SchemaFormat::Cedar,
+        },
+        entities_file: empty_entities_file.then(|| entities.path().display().to_string()),
+        request: RequestArgs {
+            principal: Some("User::\"alice\"".into()),
+            action: Some("Action::\"view\"".into()),
+            resource: Some("File::\"f0\"".into()),
+            context_json_file: None,
+            request_json_file: None,
+            request_validation: true,
+        },
+        expression: "action in Action::\"all\"".into(),
+    };
+    let output = evaluate(&cmd);
+    assert_eq!(CedarExitCode::Success, output.0, "{cmd:#?}");
+    assert_eq!(EvalResult::Bool(true), output.1, "{cmd:#?}");
+}
+
 #[test]
 fn test_link_samples() {
     run_authorize_test(
@@ -1288,6 +1324,35 @@ fn test_translate_policy() {
 }
 
 #[test]
+fn test_translate_policy_without_cedar_syntax() {
+    // `offset` is a method, and a method call needs a receiver, so this JSON
+    // policy has no Cedar representation (#2116). Translation must fail rather
+    // than print `offset()`, which does not parse.
+    let json = r#"{
+        "effect": "permit",
+        "principal": { "op": "All" },
+        "action": { "op": "All" },
+        "resource": { "op": "All" },
+        "conditions": [{ "kind": "when", "body": { "offset": [] } }]
+    }"#;
+    let output = cargo::cargo_bin_cmd!("cedar")
+        .arg("translate-policy")
+        .arg("--direction")
+        .arg("json-to-cedar")
+        .write_stdin(json)
+        .assert()
+        .code(1);
+
+    let stdout = std::str::from_utf8(&output.get_output().stdout).unwrap();
+    let stderr = std::str::from_utf8(&output.get_output().stderr).unwrap();
+    assert_eq!(stdout, "");
+    assert!(
+        stderr.contains("cannot be represented in Cedar syntax"),
+        "unexpected error: {stderr}"
+    );
+}
+
+#[test]
 fn test_translate_schema() {
     let cedar_filename = "sample-data/tiny_sandboxes/translate-schema/tinytodo.cedarschema";
     let json_filename = "sample-data/tiny_sandboxes/translate-schema/tinytodo.cedarschema.json";
@@ -1645,6 +1710,20 @@ fn test_run_tests_samples(
     };
     let output = run_tests(&cmd);
     assert_eq!(exit_code, output, "{cmd:#?}")
+}
+
+#[test]
+fn test_run_tests_bare_test_file_name() {
+    cargo::cargo_bin_cmd!("cedar")
+        .current_dir("sample-data/tiny_sandboxes/sample1")
+        .arg("run-tests")
+        .arg("--policies")
+        .arg("policy.cedar")
+        .arg("--tests")
+        .arg("tests-entities-file.json")
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains("1 passed, 0 failed"));
 }
 
 #[test]
@@ -2098,7 +2177,7 @@ fn test_check_parse_invalid_schema() {
     2 │ @id("jane's friends view-permission policy")
     3 │ permit (
       · ───┬──
-      ·    ╰── expected `@`, `action`, `entity`, `namespace`, or `type`
+      ·    ╰── expected `@`, `action`, `entity`, `external`, `namespace`, or `type`
     4 │   principal in UserGroup::"jane_friends",
       ╰────
     "#);

@@ -15,6 +15,10 @@
  */
 
 #![warn(missing_docs)]
+// rustdoc does not read RUSTFLAGS, so the `-D warnings` that CI sets there never reaches
+// doc tests. Deny warnings here so an example that uses a deprecated API fails to build.
+// Setting `doc(test(attr(..)))` drops rustdoc's default `allow(unused)`, so keep it.
+#![doc(test(attr(deny(warnings), allow(unused))))]
 #![doc = include_str!("../README.md")]
 
 pub mod err;
@@ -35,6 +39,7 @@ use symccopt::{
     verify_never_matches_opt, CompiledPolicies,
 };
 
+pub use symcc::arc_ord;
 pub use symcc::bitvec;
 pub use symcc::ext;
 pub use symcc::extension_types;
@@ -52,6 +57,7 @@ pub use symcc::{CompiledSchema, Env, ResetMode, SmtLibScript, SymEnv};
 impl SymEnv {
     /// Constructs a new [`SymEnv`] from the given [`Schema`] and [`RequestEnv`].
     pub fn new(schema: &Schema, req_env: &RequestEnv) -> Result<Self> {
+        schema.as_ref().check_complete()?;
         let env = Environment::from_request_env(req_env, schema.as_ref())
             .ok_or_else(|| Error::ActionNotInSchema(req_env.action().to_string()))?;
         Ok(Self::of_env(&env)?)
@@ -150,14 +156,22 @@ pub struct CompiledPolicy {
 }
 
 impl CompiledPolicy {
-    /// Compile a policy for the given `RequestEnv`.
+    /// Compile a policy for the given `RequestEnv` using a precompiled schema.
     ///
     /// This does all the validating and well-typing that you need; you need not
     /// (and should not) call `WellTypedPolicy::from_policy()` prior to calling
     /// this.
-    pub fn compile(policy: &Policy, env: &RequestEnv, schema: &Schema) -> Result<Self> {
+    ///
+    /// The `CompiledSchema` should be created for the given `schema` and `env`.
+    /// Building the compiled schema has minimal overhead and allows efficient
+    /// compilation when compiling multiple policies with the same schema.
+    pub fn compile(
+        policy: &Policy,
+        env: &RequestEnv,
+        compiled_schema: &CompiledSchema,
+    ) -> Result<Self> {
         Ok(Self {
-            policy: symccopt::CompiledPolicy::compile(policy.as_ref(), env, schema)?,
+            policy: symccopt::CompiledPolicy::compile(policy.as_ref(), env, compiled_schema)?,
         })
     }
 
@@ -217,14 +231,22 @@ pub struct CompiledPolicySet {
 }
 
 impl CompiledPolicySet {
-    /// Compile a policyset for the given `RequestEnv`.
+    /// Compile a policyset for the given `RequestEnv` using a precompiled schema.
     ///
     /// This does all the validating and well-typing that you need; you need not
     /// (and should not) call `WellTypedPolicies::from_policies()` prior to
     /// calling this.
-    pub fn compile(pset: &PolicySet, env: &RequestEnv, schema: &Schema) -> Result<Self> {
+    ///
+    /// The `CompiledSchema` should be created for the given `schema` and `env`.
+    /// Building the compiled schema has minimal overhead and allows efficient
+    /// compilation when compiling multiple policy sets with the same schema.
+    pub fn compile(
+        pset: &PolicySet,
+        env: &RequestEnv,
+        compiled_schema: &CompiledSchema,
+    ) -> Result<Self> {
         Ok(Self {
-            policies: symccopt::CompiledPolicySet::compile(pset.as_ref(), env, schema)?,
+            policies: symccopt::CompiledPolicySet::compile(pset.as_ref(), env, compiled_schema)?,
         })
     }
 

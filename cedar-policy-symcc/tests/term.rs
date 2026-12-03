@@ -16,12 +16,13 @@
 
 //! This module contains tests for the experimental `term` feature.
 
+use cedar_policy_symcc::arc_ord::ArcOrd;
 use std::{str::FromStr, sync::Arc};
 
 use cedar_policy::{Authorizer, Schema, Validator};
 use cedar_policy_symcc::{
     always_denies_asserts, solver::LocalSolver, term::*, term_factory, term_type::*,
-    type_abbrevs::SIXTY_FOUR, CedarSymCompiler, CompiledPolicySet,
+    type_abbrevs::SIXTY_FOUR, CedarSymCompiler, CompiledPolicySet, CompiledSchema,
 };
 
 use crate::utils::{assert_always_allows_ok, assert_always_denies_ok, Environments, Pathway};
@@ -161,7 +162,8 @@ async fn term_always_denies_cex() {
         r#"permit(principal, action, resource) when { context.x >= context.y };"#,
         &validator,
     );
-    let compiled_pset = CompiledPolicySet::compile(&pset, &envs.req_env, envs.schema).unwrap();
+    let compiled_schema = CompiledSchema::new(envs.schema).unwrap();
+    let compiled_pset = CompiledPolicySet::compile(&pset, &envs.req_env, &compiled_schema).unwrap();
     let asserts = always_denies_asserts(&compiled_pset);
     let cex = compiler.check_sat(&asserts).await.unwrap().unwrap();
     let resp = Authorizer::new().is_authorized(&cex.request, &pset, &cex.entities);
@@ -196,7 +198,7 @@ async fn term_cex_custom_symenv() {
     let default_envs =
         Environments::new(validator.schema(), "User", "Action::\"view\"", "Document");
     let mut symenv = default_envs.symenv.clone();
-    symenv.request.context = Term::Record(Arc::new(
+    symenv.request.context = Term::Record(ArcOrd::new(
         std::iter::once(("user".into(), default_envs.symenv.request.principal.clone())).collect(),
     ));
     let envs = Environments::new_with_custom_symenv(
@@ -243,11 +245,11 @@ async fn term_cex_custom_symenv_set() {
     let default_envs =
         Environments::new(validator.schema(), "User", "Action::\"view\"", "Document");
     let mut symenv = default_envs.symenv.clone();
-    symenv.request.context = Term::Record(Arc::new(
+    symenv.request.context = Term::Record(ArcOrd::new(
         std::iter::once((
             "users".into(),
             Term::Set {
-                elts: Arc::new(
+                elts: ArcOrd::new(
                     std::iter::once(default_envs.symenv.request.principal.clone()).collect(),
                 ),
                 elts_ty: default_envs.symenv.request.principal.type_of(),
@@ -298,6 +300,7 @@ fn duration() {
 
     for req_env in schema.request_envs() {
         // just test that compiling works
-        CompiledPolicySet::compile(&policies, &req_env, &schema).unwrap();
+        let compiled_schema = CompiledSchema::new(&schema).unwrap();
+        CompiledPolicySet::compile(&policies, &req_env, &compiled_schema).unwrap();
     }
 }

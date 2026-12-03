@@ -38,15 +38,13 @@ serde-wasm-bindgen = { version = "0.6", optional = true }
 tsify = { version = "0.5.8", optional = true }
 wasm-bindgen = { version = "0.2.97", optional = true }
 
-# datetime extension requires chrono
-chrono = { version = "0.4.45", optional = true, default-features = false }
 
 [features]
 # by default, enable all Cedar extensions
 default = ["ipaddr", "decimal", "datetime"]
 ipaddr = []
 decimal = []
-datetime = ["dep:chrono"]
+datetime = []
 
 # Enables `Arbitrary` implementations for several types in this crate
 arbitrary = ["dep:arbitrary"]
@@ -64,10 +62,8 @@ experimental = [
     "entity-manifest",
     "partial-validate",
     "partial-eval",
-    "variadic-is-in-range",
 ]
 tpe = []
-variadic-is-in-range = []
 
 # Unstable tooling features
 unstable-tooling = ["tolerant-ast", "extended-schema"]
@@ -82,6 +78,7 @@ similar-asserts = "2.0.0"
 cool_asserts = "2.0"
 miette = { version = "7.6.0", features = ["fancy"] }
 insta = { version = "1.47.2", features = ["json", "glob"] }
+rstest = "0.29.0"
 
 [lints]
 workspace = true

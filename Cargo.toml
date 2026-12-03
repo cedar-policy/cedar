@@ -28,7 +28,7 @@ targets = [
     "x86_64-pc-windows-msvc",
 ]
 include = ["NOTICE", "THIRD_PARTY_LICENSES.txt"]
-pr-run-mode = "plan"
+pr-run-mode = "skip"
 install-updater = false
 post-announce-jobs = ["./build_experimental", "./set_release_title"]
 
@@ -37,6 +37,10 @@ post-announce-jobs = ["./build_experimental", "./set_release_title"]
 "actions/checkout" = "df4cb1c069e1874edd31b4311f1884172cec0e10"            # v6.0.3
 "actions/upload-artifact" = "043fb46d1a93c77aae656e7c1c64a875d1fc6a0a"     # v7.0.1
 "actions/download-artifact" = "3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c"   # v8
+
+# cargo-dist 0.32.0 defaults to `macos-14` for this target, which GitHub no longer supports.
+[workspace.metadata.dist.github-custom-runners]
+aarch64-apple-darwin = "macos-15"
 
 # Enable global integer overflow detection for the release profile
 [profile.release]
@@ -60,7 +64,7 @@ similar.opt-level = 3
 [workspace.package]
 # Check the minimum supported Rust version with `cargo install cargo-msrv && cargo msrv --min 1.X.0` where `X` is something lower than the version noted here (to confirm that versions lower than the one noted here _don't_ work)
 rust-version = "1.89"
-version = "4.13.0"
+version = "4.15.0"
 homepage = "https://cedarpolicy.com"
 keywords = ["cedar", "authorization", "policy", "security"]
 categories = ["compilers", "config"]

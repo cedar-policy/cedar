@@ -273,6 +273,12 @@ pub enum SchemaError {
     #[error(transparent)]
     #[diagnostic(transparent)]
     EnumEntityInHierarchy(#[from] schema_errors::EnumEntityInHierarchyError),
+
+    /// Former restriction on enum ancestors of external entity types.
+    /// Retained for API compatibility; schema validation no longer emits it.
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    ExternalWithEnumAncestor(#[from] schema_errors::ExternalWithEnumAncestorError),
 }
 
 impl From<transitive_closure::TcError<EntityUID>> for SchemaError {
@@ -348,6 +354,51 @@ impl From<NonEmpty<schema_errors::TypeNotDefinedError>> for SchemaError {
     fn from(errs: NonEmpty<schema_errors::TypeNotDefinedError>) -> Self {
         Self::TypeNotDefined(schema_errors::TypeNotDefinedError::join_nonempty(errs))
     }
+}
+
+/// This error happens when the functionality expects a completed schema,
+/// but gets an schema with external entity/action left.
+//
+// CAUTION: this type is publicly exported in `cedar-policy`.
+// Don't make fields `pub`, don't make breaking changes, and use caution
+// when adding public methods.
+#[derive(Clone, Debug, Error, Hash, Eq, PartialEq)]
+pub struct IncompleteSchemaError {
+    /// Entity types declared `external` and not defined, sorted.
+    pub(crate) entity_types: Vec<crate::ast::EntityType>,
+    /// Actions declared `external` and not defined, sorted.
+    pub(crate) actions: Vec<EntityUID>,
+    /// Location of the declaration the message names first.
+    ///
+    /// INVARIANT: `entity_types` and `actions` are not both empty.
+    pub(crate) loc: Option<crate::parser::Loc>,
+}
+
+impl std::fmt::Display for IncompleteSchemaError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "schema is incomplete: ")?;
+        let names = self
+            .entity_types
+            .iter()
+            .map(ToString::to_string)
+            .chain(self.actions.iter().map(ToString::to_string));
+        crate::parser::join_with_conjunction(f, "and", names, |f, name| write!(f, "`{name}`"))?;
+        if self.entity_types.len() + self.actions.len() == 1 {
+            write!(f, " is declared `external` but not defined")
+        } else {
+            write!(f, " are declared `external` but not defined")
+        }
+    }
+}
+
+impl Diagnostic for IncompleteSchemaError {
+    fn help<'a>(&'a self) -> Option<Box<dyn std::fmt::Display + 'a>> {
+        Some(Box::new(
+            "this needs every entity type and action to be defined; entity validation and request validation are what accept a schema with `external` declarations",
+        ))
+    }
+
+    impl_diagnostic_from_source_loc_opt_field!(loc);
 }
 
 /// Convenience alias
@@ -482,7 +533,7 @@ pub mod schema_errors {
     // Don't make fields `pub`, don't make breaking changes, and use caution
     // when adding public methods.
     #[derive(Debug, Error)]
-    #[error("failed to resolve type{}: {}", if .undefined_types.len() > 1 { "s" } else { "" }, .undefined_types.iter().map(crate::validator::ConditionalName::raw).join(", "))]
+    #[error("failed to resolve type{}: {}", if .undefined_types.len() > 1 { "s" } else { "" }, .undefined_types.iter().map(|name| name.raw().to_string()).sorted_unstable().join(", "))]
     pub struct TypeNotDefinedError {
         /// Names of type(s) which were not defined
         pub(crate) undefined_types: NonEmpty<crate::validator::ConditionalName>,
@@ -492,14 +543,38 @@ pub mod schema_errors {
         fn help<'a>(&'a self) -> Option<Box<dyn Display + 'a>> {
             // we choose to give only the help for the first failed-to-resolve name, because otherwise the help message would be too cluttered and complicated
             Some(Box::new(
-                self.undefined_types.first().resolution_failure_help(),
+                self.first_undefined_type().resolution_failure_help(),
             ))
         }
 
-        impl_diagnostic_from_method_on_nonempty_field!(undefined_types, loc);
+        fn source_code(&self) -> Option<&dyn miette::SourceCode> {
+            self.first_undefined_type()
+                .loc()
+                .map(|loc| &loc.src as &dyn miette::SourceCode)
+        }
+
+        fn labels(&self) -> Option<Box<dyn Iterator<Item = miette::LabeledSpan> + '_>> {
+            self.first_undefined_type()
+                .loc()
+                .map(|loc| Box::new(std::iter::once(miette::LabeledSpan::underline(loc.span))) as _)
+        }
     }
 
     impl TypeNotDefinedError {
+        /// Select the first displayed name, with stable help and location for repeated names.
+        fn first_undefined_type(&self) -> &crate::validator::ConditionalName {
+            self.undefined_types.minimum_by(|left, right| {
+                left.raw()
+                    .to_string()
+                    .cmp(&right.raw().to_string())
+                    .then_with(|| {
+                        left.resolution_failure_help()
+                            .cmp(&right.resolution_failure_help())
+                    })
+                    .then_with(|| left.loc().cmp(&right.loc()))
+            })
+        }
+
         /// Combine all the errors into a single [`TypeNotDefinedError`].
         ///
         /// This cannot fail, because `NonEmpty` guarantees there is at least
@@ -989,6 +1064,31 @@ pub mod schema_errors {
         impl_diagnostic_from_method_on_field!(parent_type, loc);
     }
 
+    /// Former restriction on enum ancestors of external entity types.
+    /// Retained for API compatibility; schema validation no longer emits it.
+    //
+    // CAUTION: this type is publicly exported in `cedar-policy`.
+    // Don't make fields `pub`, don't make breaking changes, and use caution
+    // when adding public methods.
+    #[derive(Debug, Error)]
+    #[error("external entity type `{external_type}` cannot have the enum entity type `{enum_type}` as an ancestor")]
+    pub struct ExternalWithEnumAncestorError {
+        /// The entity type declared `external`
+        pub(crate) external_type: EntityType,
+        /// The enum entity type that is one of its ancestors
+        pub(crate) enum_type: EntityType,
+    }
+
+    impl Diagnostic for ExternalWithEnumAncestorError {
+        fn help<'a>(&'a self) -> Option<Box<dyn Display + 'a>> {
+            Some(Box::new(
+                "external entity types cannot have any enum entity type as an ancestor",
+            ))
+        }
+
+        impl_diagnostic_from_method_on_field!(external_type, loc);
+    }
+
     /// An action has an entity type whose basename is not `Action`.
     //
     // CAUTION: this type is publicly exported in `cedar-policy`.
@@ -1002,5 +1102,74 @@ pub mod schema_errors {
 
     impl Diagnostic for InvalidActionTypeError {
         impl_diagnostic_from_method_on_field!(uid, loc);
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::validator::{ConditionalName, RawName, ReferenceType};
+
+        #[test]
+        fn undefined_type_diagnostics_are_independent_of_collection_order() {
+            let src: std::sync::Arc<str> = "Zebra Apple Pear".into();
+            let names =
+                [("Zebra", 0..5), ("Apple", 6..11), ("Pear", 12..16)].map(|(name, span)| {
+                    RawName::new(name.parse().unwrap(), Some(Loc::new(span, src.clone())))
+                        .conditionally_qualify_with(None, ReferenceType::Common)
+                });
+            for permutation in names.iter().cloned().permutations(names.len()) {
+                let err = TypeNotDefinedError {
+                    undefined_types: NonEmpty::from_vec(permutation).unwrap(),
+                };
+                assert_eq!(
+                    err.to_string(),
+                    "failed to resolve types: Apple, Pear, Zebra"
+                );
+                assert_eq!(
+                    err.help().unwrap().to_string(),
+                    "`Apple` has not been declared as a common type"
+                );
+                let labels = err.labels().unwrap().collect::<Vec<_>>();
+                assert_eq!(labels.len(), 1);
+                assert_eq!(*labels.first().unwrap().inner(), (6..11).into());
+            }
+        }
+
+        #[test]
+        fn undefined_type_diagnostics_break_ties_between_identical_raw_names() {
+            let name = |namespace: &str, reference_type, src: &str, span| {
+                RawName::new("Missing".parse().unwrap(), Some(Loc::new(span, src)))
+                    .conditionally_qualify_with(Some(&namespace.parse().unwrap()), reference_type)
+            };
+            let names: [ConditionalName; 4] = [
+                name("Z", ReferenceType::Common, "Z::Missing", 3..10),
+                name("A", ReferenceType::Entity, "A::Missing", 3..10),
+                name("A", ReferenceType::Common, "A::Missing Missing", 11..18),
+                name("A", ReferenceType::Common, "A::Missing", 3..10),
+            ];
+            for permutation in names.iter().cloned().permutations(names.len()) {
+                let err = TypeNotDefinedError {
+                    undefined_types: NonEmpty::from_vec(permutation).unwrap(),
+                };
+                assert_eq!(
+                    err.to_string(),
+                    "failed to resolve types: Missing, Missing, Missing, Missing"
+                );
+                assert_eq!(
+                    err.help().unwrap().to_string(),
+                    "neither `A::Missing` nor `Missing` refers to anything that has been declared as a common type"
+                );
+                let labels = err.labels().unwrap().collect::<Vec<_>>();
+                assert_eq!(labels.len(), 1);
+                let label = labels.first().unwrap();
+                assert_eq!(*label.inner(), (3..10).into());
+                let source = err
+                    .source_code()
+                    .unwrap()
+                    .read_span(&(0..10).into(), 0, 0)
+                    .unwrap();
+                assert_eq!(source.data(), b"A::Missing");
+            }
+        }
     }
 }

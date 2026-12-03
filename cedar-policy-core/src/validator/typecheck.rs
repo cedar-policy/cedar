@@ -544,7 +544,7 @@ fn scope_entities_valid(schema: &ValidatorSchema, t: &Template) -> bool {
         schema
             .get_entity_type(uid.entity_type())
             .is_some_and(|entity_type| match &entity_type.kind {
-                ValidatorEntityTypeKind::Standard(_) => true,
+                ValidatorEntityTypeKind::Standard(_) | ValidatorEntityTypeKind::External => true,
                 ValidatorEntityTypeKind::Enum(choices) => {
                     is_valid_enumerated_entity(choices, uid).is_ok()
                 }

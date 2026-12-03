@@ -86,7 +86,7 @@ pub(crate) mod version {
         LazyLock::new(|| env!("CARGO_PKG_VERSION").parse().unwrap());
     // Cedar language version
     // The patch version field may be unnecessary
-    static LANG_VERSION: LazyLock<Version> = LazyLock::new(|| Version::new(4, 5, 0));
+    static LANG_VERSION: LazyLock<Version> = LazyLock::new(|| Version::new(4, 7, 0));
 
     /// Get the Cedar SDK Semantic Versioning version
     pub fn get_sdk_version() -> Version {
@@ -597,14 +597,21 @@ impl Entities {
     /// schema -- for instance, it will error if attributes have the wrong types
     /// (e.g., string instead of integer), or if required attributes are missing
     /// or superfluous attributes are provided.
-    /// (This method will not add action entities from the `schema`.)
+    ///
+    /// If a `schema` is provided, this method will also add the `Action`
+    /// entities from the `schema`, unlike [`Entities::add_entities`]. If this
+    /// structure already contains an entity with the same Entity UID as one of
+    /// these `Action` entities, the two must be identical or an error is
+    /// returned.
     ///
     /// Re-computing the transitive closure can be expensive, so it is advised
     /// to not call this method in a loop.
     /// ## Errors
     /// - [`EntitiesError::Duplicate`] if there is a pair of non-identical entities in
     ///   `entities` with the same Entity UID, or there is an entity in `entities` with the
-    ///   same Entity UID as a non-identical entity in this structure
+    ///   same Entity UID as a non-identical entity in this structure, or `schema` is not
+    ///   none and one of its `Action` entities has the same Entity UID as a non-identical
+    ///   entity in this structure
     /// - [`EntitiesError::InvalidEntity`] if `schema` is not none and any entities do not conform
     ///   to the schema
     /// - [`EntitiesError::Deserialization`] if there are errors while parsing the json
@@ -637,14 +644,21 @@ impl Entities {
     /// schema -- for instance, it will error if attributes have the wrong types
     /// (e.g., string instead of integer), or if required attributes are missing
     /// or superfluous attributes are provided.
-    /// (This method will not add action entities from the `schema`.)
+    ///
+    /// If a `schema` is provided, this method will also add the `Action`
+    /// entities from the `schema`, unlike [`Entities::add_entities`]. If this
+    /// structure already contains an entity with the same Entity UID as one of
+    /// these `Action` entities, the two must be identical or an error is
+    /// returned.
     ///
     /// Re-computing the transitive closure can be expensive, so it is advised
     /// to not call this method in a loop.
     /// ## Errors
     /// - [`EntitiesError::Duplicate`] if there is a pair of non-identical entities in
     ///   `entities` with the same Entity UID, or there is an entity in `entities` with the same
-    ///   Entity UID as a non-identical entity in this structure
+    ///   Entity UID as a non-identical entity in this structure, or `schema` is not none and
+    ///   one of its `Action` entities has the same Entity UID as a non-identical entity in this
+    ///   structure
     /// - [`EntitiesError::InvalidEntity`] if `schema` is not none and any entities do not conform
     ///   to the schema
     /// - [`EntitiesError::Deserialization`] if there are errors while parsing the json
@@ -677,7 +691,12 @@ impl Entities {
     /// schema -- for instance, it will error if attributes have the wrong types
     /// (e.g., string instead of integer), or if required attributes are missing
     /// or superfluous attributes are provided.
-    /// (This method will not add action entities from the `schema`.)
+    ///
+    /// If a `schema` is provided, this method will also add the `Action`
+    /// entities from the `schema`, unlike [`Entities::add_entities`]. If this
+    /// structure already contains an entity with the same Entity UID as one of
+    /// these `Action` entities, the two must be identical or an error is
+    /// returned.
     ///
     /// Re-computing the transitive closure can be expensive, so it is advised
     /// to not call this method in a loop.
@@ -685,7 +704,8 @@ impl Entities {
     /// ## Errors
     /// - [`EntitiesError::Duplicate`] if there is a pair of non-identical entities in `entities`
     ///   with the same Entity UID, or there is an entity in `entities` with the same Entity UID as a
-    ///   non-identical entity in this structure
+    ///   non-identical entity in this structure, or `schema` is not none and one of its `Action`
+    ///   entities has the same Entity UID as a non-identical entity in this structure
     /// - [`EntitiesError::InvalidEntity`] if `schema` is not none and any entities do not conform
     ///   to the schema
     /// - [`EntitiesError::Deserialization`] if there are errors while parsing the json
@@ -1528,6 +1548,8 @@ impl Validator {
     /// that policy passed the validator. If the function `validation_passed`
     /// returns true, then there were no validation errors found, so all
     /// policies in the policy set have passed the validator.
+    /// Validation using schemas that contain `external` always fail; see
+    /// [`Schema::is_complete`].
     pub fn validate(&self, pset: &PolicySet, mode: ValidationMode) -> ValidationResult {
         ValidationResult::from(self.0.validate(&pset.ast, mode.into()))
     }
@@ -1539,6 +1561,8 @@ impl Validator {
     /// appear in the output iterator, then that policy passed the validator. If the function
     /// `validation_passed` returns true, then there were no validation errors found, so
     /// all policies in the policy set have passed the validator.
+    /// Validation using schemas that contain `external` always fail; see
+    /// [`Schema::is_complete`].
     pub fn validate_with_level(
         &self,
         pset: &PolicySet,
@@ -2008,7 +2032,7 @@ impl Schema {
     }
 
     /// Extract from the schema an [`Entities`] containing the action entities
-    /// declared in the schema.
+    /// defined in the schema. External actions are excluded.
     pub fn action_entities(&self) -> Result<Entities, EntitiesError> {
         Ok(Entities(self.0.action_entities()?))
     }
@@ -2072,7 +2096,8 @@ impl Schema {
     ///
     /// ## Errors
     ///
-    /// Returns [`None`] if `action` is not found in the schema
+    /// Returns [`None`] if `action` is not found in the schema. An external
+    /// action is found, so this returns `Some` with an empty iterator.
     pub fn principals_for_action(
         &self,
         action: &EntityUid,
@@ -2086,7 +2111,8 @@ impl Schema {
     ///
     /// ## Errors
     ///
-    /// Returns [`None`] if `action` is not found in the schema
+    /// Returns [`None`] if `action` is not found in the schema. External
+    /// actions return `Some` with an empty iterator.
     pub fn resources_for_action(
         &self,
         action: &EntityUid,
@@ -2098,6 +2124,9 @@ impl Schema {
 
     /// Returns an iterator over all the [`RequestEnv`]s that are valid
     /// according to this schema.
+    ///
+    /// An external action contributes none, since what it applies to is
+    /// unknown.
     pub fn request_envs(&self) -> impl Iterator<Item = RequestEnv> + '_ {
         self.0
             .unlinked_request_envs(cedar_policy_core::validator::ValidationMode::Strict)
@@ -2123,14 +2152,24 @@ impl Schema {
         self.0.action_groups().map(RefCast::ref_cast)
     }
 
-    /// Returns an iterator over all entity types defined in this schema
+    /// Returns an iterator over all entity types declared in this schema,
+    /// including both external and non-external (defined) types.
+    ///
+    /// See [`Self::external_entity_types`] and [`Self::defined_entity_types`]
+    /// for the two subsets, and [`Self::is_complete`] to check whether this
+    /// schema has any `external` declarations at all.
     pub fn entity_types(&self) -> impl Iterator<Item = &EntityTypeName> {
         self.0
             .entity_types()
             .map(|ety| RefCast::ref_cast(ety.name()))
     }
 
-    /// Returns an iterator over all actions defined in this schema
+    /// Returns an iterator over all actions declared in this schema,
+    /// including both external and non-external (defined) actions.
+    ///
+    /// See [`Self::external_actions`] and [`Self::defined_actions`] for the
+    /// two subsets, and [`Self::is_complete`] to check whether this schema has
+    /// any `external` declarations at all.
     pub fn actions(&self) -> impl Iterator<Item = &EntityUid> {
         self.0.actions().map(RefCast::ref_cast)
     }
@@ -2146,6 +2185,116 @@ impl Schema {
         self.0
             .actions_for_principal_and_resource(&principal_type.0, &resource_type.0)
             .map(RefCast::ref_cast)
+    }
+
+    /// Returns an iterator over the external entity types: the
+    /// subset of [`Self::entity_types`] that are declared `external`.
+    ///
+    /// See [`Self::defined_entity_types`] for the complementary subset, and
+    /// [`Self::is_complete`] to check whether any external types exist.
+    pub fn external_entity_types(&self) -> impl Iterator<Item = &EntityTypeName> {
+        self.0
+            .entity_types()
+            .filter(|ety| ety.is_external())
+            .map(|ety| RefCast::ref_cast(ety.name()))
+    }
+
+    /// Returns an iterator over the non-external (defined) entity types: the
+    /// subset of [`Self::entity_types`] that are not declared `external`.
+    ///
+    /// See [`Self::external_entity_types`] for the complementary subset.
+    pub fn defined_entity_types(&self) -> impl Iterator<Item = &EntityTypeName> {
+        self.0
+            .entity_types()
+            .filter(|ety| !ety.is_external())
+            .map(|ety| RefCast::ref_cast(ety.name()))
+    }
+
+    /// Returns an iterator over the external actions: the subset of
+    /// [`Self::actions`] that are declared `external`.
+    ///
+    /// See [`Self::defined_actions`] for the complementary subset, and
+    /// [`Self::is_complete`] to check whether any external actions exist.
+    pub fn external_actions(&self) -> impl Iterator<Item = &EntityUid> {
+        self.0
+            .action_ids()
+            .filter(|action| action.is_external())
+            .map(|action| RefCast::ref_cast(action.name()))
+    }
+
+    /// Returns an iterator over the non-external (defined) actions: the subset
+    /// of [`Self::actions`] that are not declared `external`.
+    ///
+    /// See [`Self::external_actions`] for the complementary subset.
+    pub fn defined_actions(&self) -> impl Iterator<Item = &EntityUid> {
+        self.0
+            .action_ids()
+            .filter(|action| !action.is_external())
+            .map(|action| RefCast::ref_cast(action.name()))
+    }
+
+    /// Returns true if all of the entity types and actions are not external.
+    ///
+    /// Only a complete schema may be used for policy validation (see
+    /// [`Validator::validate`]). See [`Self::external_entity_types`] and
+    /// [`Self::external_actions`] to enumerate the external declarations that
+    /// make a schema incomplete, and [`Self::schema_link_complete`] to link
+    /// schemas and require a complete result.
+    pub fn is_complete(&self) -> bool {
+        self.0.is_complete()
+    }
+
+    /// Link `schemas` by combining external declarations.
+    /// The result may contain external entity types and actions, i.e. it may
+    /// be incomplete (see [`Self::is_complete`]). Use
+    /// [`Self::schema_link_complete`] to require a complete result.
+    ///
+    /// Linking is agnostic to the ordering of the input.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LinkError`], which is `non_exhaustive`, in these cases.
+    ///
+    /// - [`LinkError::ActionEntityTypeDeclared`]: an entity type has the same
+    ///   name as the entity type of an action.
+    /// - [`LinkError::DuplicateEntityType`]: two schemas define the same
+    ///   entity type.
+    /// - [`LinkError::DuplicateAction`]: two schemas define the same action.
+    /// - [`LinkError::EnumValuesMismatch`]: two definitions of an enumerated
+    ///   entity type have different possible values.
+    /// - [`LinkError::DefinedEntityAncestorsChanged`]: linking would give a
+    ///   defined entity type an ancestor its definition omits.
+    /// - [`LinkError::ExternalActionParentsMismatch`]: two declarations of one
+    ///   action give it different parents.
+    /// - [`LinkError::ShadowsBuiltinType`]: linking would introduce an entity
+    ///   type whose name shadows a primitive or extension type.
+    /// - [`LinkError::Schema`]: the linked schema is not well formed, and
+    ///   reports what writing the merged declarations as one schema would.
+    pub fn schema_link(schemas: impl IntoIterator<Item = Self>) -> Result<Self, LinkError> {
+        Ok(Self(
+            cedar_policy_core::validator::Linker::new(
+                schemas.into_iter().map(|s| s.0),
+                Extensions::all_available(),
+            )
+            .link()?,
+        ))
+    }
+
+    /// Link `schemas` (see [`Self::schema_link`]) and require the result to be
+    /// complete, i.e. to contain no `external` declarations (see
+    /// [`Self::is_complete`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns any error of [`Self::schema_link`], and additionally
+    /// [`LinkError::IncompleteSchema`] when the linked schema still declares
+    /// an entity type or an action `external`.
+    pub fn schema_link_complete(
+        schemas: impl IntoIterator<Item = Self>,
+    ) -> Result<Self, LinkError> {
+        let linked = Self::schema_link(schemas)?;
+        linked.0.check_complete()?;
+        Ok(linked)
     }
 }
 
@@ -2283,12 +2432,16 @@ mod test_schema_str_to_json_with_resolved_types {
         }
     }
 }
+
 /// Validation succeeds if there are no fatal errors. There may still be
 /// non-fatal warnings present when validation passes.
-#[derive(Debug, Clone)]
+//
+// `Display`, `Error` and `Diagnostic` are implemented by the inner
+// `ValidationResult` and forwarded here.
+#[derive(Clone, Diagnostic)]
+#[diagnostic(transparent)]
 pub struct ValidationResult {
-    validation_errors: Vec<ValidationError>,
-    validation_warnings: Vec<ValidationWarning>,
+    inner: cedar_policy_core::validator::ValidationResult<ValidationError, ValidationWarning>,
 }
 
 impl ValidationResult {
@@ -2296,34 +2449,23 @@ impl ValidationResult {
     /// non-fatal warnings. Use [`ValidationResult::validation_passed_without_warnings`]
     /// to check that there are also no warnings.
     pub fn validation_passed(&self) -> bool {
-        self.validation_errors.is_empty()
+        self.inner.validation_passed()
     }
 
     /// True when validation passes (i.e., there are no errors) and there are
     /// additionally no non-fatal warnings.
     pub fn validation_passed_without_warnings(&self) -> bool {
-        self.validation_errors.is_empty() && self.validation_warnings.is_empty()
+        self.inner.validation_passed() && self.inner.validation_warnings().next().is_none()
     }
 
     /// Get an iterator over the errors found by the validator.
     pub fn validation_errors(&self) -> impl Iterator<Item = &ValidationError> {
-        self.validation_errors.iter()
+        self.inner.validation_errors()
     }
 
     /// Get an iterator over the warnings found by the validator.
     pub fn validation_warnings(&self) -> impl Iterator<Item = &ValidationWarning> {
-        self.validation_warnings.iter()
-    }
-
-    fn first_error_or_warning(&self) -> Option<&dyn Diagnostic> {
-        self.validation_errors
-            .first()
-            .map(|e| e as &dyn Diagnostic)
-            .or_else(|| {
-                self.validation_warnings
-                    .first()
-                    .map(|w| w as &dyn Diagnostic)
-            })
+        self.inner.validation_warnings()
     }
 
     pub(crate) fn into_errors_and_warnings(
@@ -2332,10 +2474,7 @@ impl ValidationResult {
         impl Iterator<Item = ValidationError>,
         impl Iterator<Item = ValidationWarning>,
     ) {
-        (
-            self.validation_errors.into_iter(),
-            self.validation_warnings.into_iter(),
-        )
+        self.inner.into_errors_and_warnings()
     }
 }
 
@@ -2344,25 +2483,29 @@ impl From<cedar_policy_core::validator::ValidationResult> for ValidationResult {
     fn from(r: cedar_policy_core::validator::ValidationResult) -> Self {
         let (errors, warnings) = r.into_errors_and_warnings();
         Self {
-            validation_errors: errors.map(ValidationError::from).collect(),
-            validation_warnings: warnings.map(ValidationWarning::from).collect(),
+            inner: cedar_policy_core::validator::ValidationResult::new(
+                errors.map(ValidationError::from),
+                warnings.map(ValidationWarning::from),
+            ),
         }
+    }
+}
+
+impl std::fmt::Debug for ValidationResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&self.inner, f)
     }
 }
 
 impl std::fmt::Display for ValidationResult {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.first_error_or_warning() {
-            Some(diagnostic) => write!(f, "{diagnostic}"),
-            None => write!(f, "no errors or warnings"),
-        }
+        std::fmt::Display::fmt(&self.inner, f)
     }
 }
 
 impl std::error::Error for ValidationResult {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        self.first_error_or_warning()
-            .and_then(std::error::Error::source)
+        self.inner.source()
     }
 
     fn description(&self) -> &str {
@@ -2370,8 +2513,7 @@ impl std::error::Error for ValidationResult {
             deprecated,
             reason = "description() is deprecated but we still want to forward it"
         )]
-        self.first_error_or_warning()
-            .map_or("no errors or warnings", std::error::Error::description)
+        self.inner.description()
     }
 
     fn cause(&self) -> Option<&dyn std::error::Error> {
@@ -2379,60 +2521,7 @@ impl std::error::Error for ValidationResult {
             deprecated,
             reason = "cause() is deprecated but we still want to forward it"
         )]
-        self.first_error_or_warning()
-            .and_then(std::error::Error::cause)
-    }
-}
-
-// Except for `.related()`, and `.severity` everything is forwarded to the first
-// error, or to the first warning if there are no errors. This is done for the
-// same reason as policy parse errors.
-impl Diagnostic for ValidationResult {
-    fn related(&self) -> Option<Box<dyn Iterator<Item = &dyn Diagnostic> + '_>> {
-        let mut related = self
-            .validation_errors
-            .iter()
-            .map(|err| err as &dyn Diagnostic)
-            .chain(
-                self.validation_warnings
-                    .iter()
-                    .map(|warn| warn as &dyn Diagnostic),
-            );
-        related.next().map(move |first| match first.related() {
-            Some(first_related) => Box::new(first_related.chain(related)),
-            None => Box::new(related) as Box<dyn Iterator<Item = _>>,
-        })
-    }
-
-    fn severity(&self) -> Option<miette::Severity> {
-        self.first_error_or_warning()
-            .map_or(Some(miette::Severity::Advice), Diagnostic::severity)
-    }
-
-    fn labels(&self) -> Option<Box<dyn Iterator<Item = miette::LabeledSpan> + '_>> {
-        self.first_error_or_warning().and_then(Diagnostic::labels)
-    }
-
-    fn source_code(&self) -> Option<&dyn miette::SourceCode> {
-        self.first_error_or_warning()
-            .and_then(Diagnostic::source_code)
-    }
-
-    fn code(&self) -> Option<Box<dyn std::fmt::Display + '_>> {
-        self.first_error_or_warning().and_then(Diagnostic::code)
-    }
-
-    fn url(&self) -> Option<Box<dyn std::fmt::Display + '_>> {
-        self.first_error_or_warning().and_then(Diagnostic::url)
-    }
-
-    fn help(&self) -> Option<Box<dyn std::fmt::Display + '_>> {
-        self.first_error_or_warning().and_then(Diagnostic::help)
-    }
-
-    fn diagnostic_source(&self) -> Option<&dyn Diagnostic> {
-        self.first_error_or_warning()
-            .and_then(Diagnostic::diagnostic_source)
+        self.inner.cause()
     }
 }
 
@@ -2499,7 +2588,7 @@ pub(crate) struct StringifiedPolicySet {
 }
 
 /// Represents a set of `Policy`s
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct PolicySet {
     /// AST representation. Technically partially redundant with the other fields.
     /// Internally, we ensure that the duplicated information remains consistent.
@@ -2542,7 +2631,26 @@ impl FromStr for PolicySet {
     ///
     /// See [`Policy`] for more.
     fn from_str(policies: &str) -> Result<Self, Self::Err> {
-        let (texts, pset) = parser::parse_policyset_and_also_return_policy_text(policies)?;
+        Self::from_str_impl(policies, None)
+    }
+}
+
+impl PolicySet {
+    /// Create a policy set as in [`PolicySet::from_str`], but rejecting any
+    /// policy whose expression depth exceeds `depth_limit`.
+    ///
+    /// See the [crate documentation](crate#untrusted-input-and-stack-overflows)
+    /// for choosing a limit.
+    pub fn from_str_with_depth_limit(
+        policies: &str,
+        depth_limit: usize,
+    ) -> Result<Self, ParseErrors> {
+        Self::from_str_impl(policies, Some(depth_limit))
+    }
+
+    fn from_str_impl(policies: &str, depth_limit: Option<usize>) -> Result<Self, ParseErrors> {
+        let (texts, pset) =
+            parser::parse_policyset_and_also_return_policy_text(policies, depth_limit)?;
         #[expect(clippy::expect_used, reason = "By the invariant on `parse_policyset_and_also_return_policy_text(policies)`, every `PolicyId` in `pset.policies()` occurs as a key in `text`.")]
         let policies = pset.policies().map(|p|
             (
@@ -2574,12 +2682,10 @@ impl FromStr for PolicySet {
             templates,
         })
     }
-}
 
-impl PolicySet {
     /// Build the policy set AST from the EST
-    fn from_est(est: &est::PolicySet) -> Result<Self, PolicySetError> {
-        let ast: ast::PolicySet = est.clone().try_into()?;
+    fn from_est(est: &est::PolicySet, depth_limit: Option<usize>) -> Result<Self, PolicySetError> {
+        let ast = est.clone().try_into_ast_with_depth_limit(depth_limit)?;
         #[expect(
             clippy::expect_used,
             reason = "Since conversion from EST to AST succeeded, every `PolicyId` in `ast.policies()` occurs in `est`"
@@ -2703,23 +2809,66 @@ impl PolicySet {
 
     /// Deserialize the [`PolicySet`] from a JSON string
     pub fn from_json_str(src: impl AsRef<str>) -> Result<Self, PolicySetError> {
-        let est: est::PolicySet = serde_json::from_str(src.as_ref())
-            .map_err(|e| policy_set_errors::JsonPolicySetError { inner: e })?;
-        Self::from_est(&est)
+        Self::from_json_result(serde_json::from_str(src.as_ref()), None)
+    }
+
+    /// Like [`Self::from_json_str`], but rejecting any policy whose expression
+    /// depth exceeds `depth_limit`.
+    ///
+    /// `serde_json` limits the nesting of the JSON text, but many shallow
+    /// conditions can still combine into a deep expression, which `depth_limit`
+    /// bounds.
+    pub fn from_json_str_with_depth_limit(
+        src: impl AsRef<str>,
+        depth_limit: usize,
+    ) -> Result<Self, PolicySetError> {
+        Self::from_json_result(serde_json::from_str(src.as_ref()), Some(depth_limit))
     }
 
     /// Deserialize the [`PolicySet`] from a JSON value
     pub fn from_json_value(src: serde_json::Value) -> Result<Self, PolicySetError> {
-        let est: est::PolicySet = serde_json::from_value(src)
-            .map_err(|e| policy_set_errors::JsonPolicySetError { inner: e })?;
-        Self::from_est(&est)
+        Self::from_json_result(serde_json::from_value(src), None)
+    }
+
+    /// Like [`Self::from_json_value`], but rejecting any policy whose
+    /// expression depth exceeds `depth_limit`.
+    ///
+    /// `serde_json`'s nesting limit applies only when parsing JSON text, so
+    /// `src` should come from parsing text (e.g., with `serde_json::from_str`).
+    /// Deserializing a deeper `serde_json::Value` may overflow the stack before
+    /// `depth_limit` is checked.
+    pub fn from_json_value_with_depth_limit(
+        src: serde_json::Value,
+        depth_limit: usize,
+    ) -> Result<Self, PolicySetError> {
+        Self::from_json_result(serde_json::from_value(src), Some(depth_limit))
     }
 
     /// Deserialize the [`PolicySet`] from a JSON reader
     pub fn from_json_file(r: impl std::io::Read) -> Result<Self, PolicySetError> {
-        let est: est::PolicySet = serde_json::from_reader(r)
-            .map_err(|e| policy_set_errors::JsonPolicySetError { inner: e })?;
-        Self::from_est(&est)
+        Self::from_json_result(serde_json::from_reader(r), None)
+    }
+
+    /// Like [`Self::from_json_file`], but rejecting any policy whose
+    /// expression depth exceeds `depth_limit`.
+    ///
+    /// `serde_json` limits the nesting of the JSON text, but many shallow
+    /// conditions can still combine into a deep expression, which `depth_limit`
+    /// bounds.
+    pub fn from_json_file_with_depth_limit(
+        r: impl std::io::Read,
+        depth_limit: usize,
+    ) -> Result<Self, PolicySetError> {
+        Self::from_json_result(serde_json::from_reader(r), Some(depth_limit))
+    }
+
+    /// Build the policy set from the result of deserializing its EST
+    fn from_json_result(
+        est: Result<est::PolicySet, serde_json::Error>,
+        depth_limit: Option<usize>,
+    ) -> Result<Self, PolicySetError> {
+        let est = est.map_err(|e| policy_set_errors::JsonPolicySetError { inner: e })?;
+        Self::from_est(&est, depth_limit)
     }
 
     /// Serialize the [`PolicySet`] as a JSON value
@@ -2848,6 +2997,9 @@ impl PolicySet {
     /// only using this function to obtain a representation to display to human
     /// users.
     ///
+    /// It will also return `None` if any policy or template has no Cedar syntax
+    /// representation (see [`Policy::to_cedar`]).
+    ///
     /// This function does not format the policy according to any particular
     /// rules.  Policy formatting can be done through the Cedar policy CLI or
     /// the `cedar-policy-formatter` crate.
@@ -2880,6 +3032,9 @@ impl PolicySet {
     /// only using this function to obtain a compact cedar representation,
     /// perhaps for storage purposes.
     ///
+    /// It will also return `None` if any policy or template has no Cedar syntax
+    /// representation (see [`Policy::to_cedar`]).
+    ///
     /// This function does not format the policy according to any particular
     /// rules.  Policy formatting can be done through the Cedar policy CLI or
     /// the `cedar-policy-formatter` crate.
@@ -2897,8 +3052,8 @@ impl PolicySet {
             .templates
             .values()
             .sorted_by_key(|t| AsRef::<str>::as_ref(t.id()))
-            .map(Template::to_cedar)
-            .collect_vec();
+            .map(Template::to_cedar_checked)
+            .collect::<Option<Vec<_>>>()?;
 
         Some(StringifiedPolicySet {
             policies,
@@ -3003,7 +3158,7 @@ impl PolicySet {
         }
     }
 
-    /// Add an static policy to the `PolicySet`. To add a template instance, use
+    /// Add a static policy to the `PolicySet`. To add a template instance, use
     /// `link` instead. This function will return an error (and not modify
     /// the `PolicySet`) if a template-linked policy is passed in.
     pub fn add(&mut self, policy: Policy) -> Result<(), PolicySetError> {
@@ -3288,6 +3443,33 @@ impl std::fmt::Display for PolicySet {
     }
 }
 
+/// Shows every policy and template as Cedar text keyed by id, and the template
+/// of every template-linked policy, in place of the internal representation,
+/// which repeats the source text in every source location.
+impl std::fmt::Debug for PolicySet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        struct Text<'a, T>(&'a T);
+        impl<T: std::fmt::Display> std::fmt::Debug for Text<'_, T> {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                self.0.fmt(f)
+            }
+        }
+        fn by_id<T>(map: &LinkedHashMap<PolicyId, T>) -> BTreeMap<&str, Text<'_, T>> {
+            map.iter().map(|(id, p)| (id.as_ref(), Text(p))).collect()
+        }
+        let links: BTreeMap<&str, &str> = self
+            .policies
+            .iter()
+            .filter_map(|(id, p)| Some((id.as_ref(), p.template_id()?.as_ref())))
+            .collect();
+        f.debug_struct("PolicySet")
+            .field("policies", &by_id(&self.policies))
+            .field("templates", &by_id(&self.templates))
+            .field("links", &links)
+            .finish()
+    }
+}
+
 /// Given a [`PolicyId`] and a [`Policy`], determine if the policy represents a static policy or a
 /// link
 fn is_static_or_link(
@@ -3437,6 +3619,9 @@ impl From<cedar_policy_core::validator::types::RequestEnv<'_>> for RequestEnv {
 ///
 /// This function is called by [`Template::get_valid_request_envs`] and
 /// [`Policy::get_valid_request_envs`]
+///
+/// When there is external entity types or actions, this function returns an empty iterator.
+/// [`Schema::is_complete`] should be called on the schema to ensure nontrivial behavior.
 fn get_valid_request_envs(ast: &ast::Template, s: &Schema) -> impl Iterator<Item = RequestEnv> {
     let tc = Typechecker::new(
         &s.0,
@@ -3546,10 +3731,28 @@ impl Template {
     /// If the `id` is None, the parser will use the default "policy0".
     /// The behavior around None may change in the future.
     pub fn parse(id: Option<PolicyId>, src: impl AsRef<str>) -> Result<Self, ParseErrors> {
-        let ast = parser::parse_template(id.map(Into::into), src.as_ref())?;
+        Self::parse_impl(id, src.as_ref(), None)
+    }
+
+    /// Like [`Template::parse`], but rejects the template if its expression
+    /// depth exceeds `depth_limit`.
+    pub fn parse_with_depth_limit(
+        id: Option<PolicyId>,
+        src: impl AsRef<str>,
+        depth_limit: usize,
+    ) -> Result<Self, ParseErrors> {
+        Self::parse_impl(id, src.as_ref(), Some(depth_limit))
+    }
+
+    fn parse_impl(
+        id: Option<PolicyId>,
+        src: &str,
+        depth_limit: Option<usize>,
+    ) -> Result<Self, ParseErrors> {
+        let ast = parser::parse_template_with_depth_limit(id.map(Into::into), src, depth_limit)?;
         Ok(Self {
             ast,
-            lossless: LosslessTemplate::from_text(Some(src.as_ref())),
+            lossless: LosslessTemplate::from_text(Some(src)),
         })
     }
 
@@ -3692,12 +3895,36 @@ impl Template {
         let est: est::Policy = serde_json::from_value(json)
             .map_err(|e| entities_json_errors::JsonDeserializationError::Serde(e.into()))
             .map_err(cedar_policy_core::est::FromJsonError::from)?;
-        Self::from_est(id, est)
+        Self::from_est(id, est, None)
     }
 
-    fn from_est(id: Option<PolicyId>, est: est::Policy) -> Result<Self, PolicyFromJsonError> {
+    /// Like [`Self::from_json`], but rejects the template if its expression
+    /// depth exceeds `depth_limit`.
+    ///
+    /// `serde_json`'s nesting limit applies only when parsing JSON text, so
+    /// `json` should come from parsing text (e.g., with `serde_json::from_str`).
+    /// Deserializing a deeper `serde_json::Value` may overflow the stack before
+    /// `depth_limit` is checked.
+    pub fn from_json_with_depth_limit(
+        id: Option<PolicyId>,
+        json: serde_json::Value,
+        depth_limit: usize,
+    ) -> Result<Self, PolicyFromJsonError> {
+        let est: est::Policy = serde_json::from_value(json)
+            .map_err(|e| entities_json_errors::JsonDeserializationError::Serde(e.into()))
+            .map_err(cedar_policy_core::est::FromJsonError::from)?;
+        Self::from_est(id, est, Some(depth_limit))
+    }
+
+    fn from_est(
+        id: Option<PolicyId>,
+        est: est::Policy,
+        depth_limit: Option<usize>,
+    ) -> Result<Self, PolicyFromJsonError> {
         Ok(Self {
-            ast: est.clone().try_into_ast_template(id.map(PolicyId::into))?,
+            ast: est
+                .clone()
+                .try_into_ast_template_with_depth_limit(id.map(PolicyId::into), depth_limit)?,
             lossless: LosslessTemplate::Est(est),
         })
     }
@@ -3723,12 +3950,29 @@ impl Template {
     /// It also does not format the policy according to any particular rules.
     /// Policy formatting can be done through the Cedar policy CLI or
     /// the `cedar-policy-formatter` crate.
+    ///
+    /// Unlike [`Policy::to_cedar`], this function cannot report a template
+    /// that has no Cedar syntax representation, such as a JSON template
+    /// containing a method-style extension function call with no receiver.
+    /// The returned text will not parse in that case. [`PolicySet::to_cedar`]
+    /// does detect such templates.
     pub fn to_cedar(&self) -> String {
         match &self.lossless {
             LosslessTemplate::Empty | LosslessTemplate::Est(_) | LosslessTemplate::Pst(_) => {
                 self.ast.to_string()
             }
             LosslessTemplate::Text(text) => text.clone(),
+        }
+    }
+
+    /// Like [`Template::to_cedar`], but returns `None` if the template has no
+    /// Cedar syntax representation.
+    fn to_cedar_checked(&self) -> Option<String> {
+        match &self.lossless {
+            LosslessTemplate::Empty | LosslessTemplate::Est(_) | LosslessTemplate::Pst(_) => {
+                has_cedar_syntax(&self.ast).then(|| self.ast.to_string())
+            }
+            LosslessTemplate::Text(text) => Some(text.clone()),
         }
     }
 
@@ -4082,11 +4326,30 @@ impl Policy {
     /// It can also fail if a template was passed in, as this function only accepts static
     /// policies
     pub fn parse(id: Option<PolicyId>, policy_src: impl AsRef<str>) -> Result<Self, ParseErrors> {
-        let inline_ast = parser::parse_policy(id.map(Into::into), policy_src.as_ref())?;
-        let (_, ast) = ast::Template::link_static_policy(inline_ast);
+        Self::parse_impl(id, policy_src.as_ref(), None)
+    }
+
+    /// Like [`Policy::parse`], but rejects the policy if its expression depth
+    /// exceeds `depth_limit`.
+    pub fn parse_with_depth_limit(
+        id: Option<PolicyId>,
+        policy_src: impl AsRef<str>,
+        depth_limit: usize,
+    ) -> Result<Self, ParseErrors> {
+        Self::parse_impl(id, policy_src.as_ref(), Some(depth_limit))
+    }
+
+    fn parse_impl(
+        id: Option<PolicyId>,
+        policy_src: &str,
+        depth_limit: Option<usize>,
+    ) -> Result<Self, ParseErrors> {
+        let static_ast =
+            parser::parse_policy_with_depth_limit(id.map(Into::into), policy_src, depth_limit)?;
+        let (_, ast) = ast::Template::link_static_policy(static_ast);
         Ok(Self {
             ast,
-            lossless: LosslessPolicy::policy_or_template_text(Some(policy_src.as_ref())),
+            lossless: LosslessPolicy::policy_or_template_text(Some(policy_src)),
         })
     }
 
@@ -4162,7 +4425,7 @@ impl Policy {
         let est: est::Policy = serde_json::from_value(json)
             .map_err(|e| entities_json_errors::JsonDeserializationError::Serde(e.into()))
             .map_err(cedar_policy_core::est::FromJsonError::from)?;
-        Self::from_est(id, est)
+        Self::from_est(id, est, None)
     }
 
     /// Get the valid [`RequestEnv`]s for this policy, according to the schema.
@@ -4222,9 +4485,33 @@ impl Policy {
         })
     }
 
-    fn from_est(id: Option<PolicyId>, est: est::Policy) -> Result<Self, PolicyFromJsonError> {
+    /// Like [`Self::from_json`], but rejects the policy if its expression
+    /// depth exceeds `depth_limit`.
+    ///
+    /// `serde_json`'s nesting limit applies only when parsing JSON text, so
+    /// `json` should come from parsing text (e.g., with `serde_json::from_str`).
+    /// Deserializing a deeper `serde_json::Value` may overflow the stack before
+    /// `depth_limit` is checked.
+    pub fn from_json_with_depth_limit(
+        id: Option<PolicyId>,
+        json: serde_json::Value,
+        depth_limit: usize,
+    ) -> Result<Self, PolicyFromJsonError> {
+        let est: est::Policy = serde_json::from_value(json)
+            .map_err(|e| entities_json_errors::JsonDeserializationError::Serde(e.into()))
+            .map_err(cedar_policy_core::est::FromJsonError::from)?;
+        Self::from_est(id, est, Some(depth_limit))
+    }
+
+    fn from_est(
+        id: Option<PolicyId>,
+        est: est::Policy,
+        depth_limit: Option<usize>,
+    ) -> Result<Self, PolicyFromJsonError> {
         Ok(Self {
-            ast: est.clone().try_into_ast_policy(id.map(PolicyId::into))?,
+            ast: est
+                .clone()
+                .try_into_ast_policy_with_depth_limit(id.map(PolicyId::into), depth_limit)?,
             lossless: LosslessPolicy::Est(est),
         })
     }
@@ -4263,13 +4550,19 @@ impl Policy {
     /// important, then you will need to serialize the whole policy set
     /// containing the template and link to JSON (or protobuf).
     ///
+    /// It will also return `None` for a policy that has no Cedar syntax
+    /// representation at all. This can only happen for policies that were not
+    /// parsed from Cedar syntax. For example, the JSON format accepts a
+    /// method-style extension function call with no receiver
+    /// (`{"offset": []}`), which cannot be written in Cedar syntax.
+    ///
     /// It also does not format the policy according to any particular rules.
     /// Policy formatting can be done through the Cedar policy CLI or
     /// the `cedar-policy-formatter` crate.
     pub fn to_cedar(&self) -> Option<String> {
         match &self.lossless {
             LosslessPolicy::Empty | LosslessPolicy::Est(_) | LosslessPolicy::Pst(_) => {
-                Some(self.ast.to_string())
+                has_cedar_syntax(self.ast.template()).then(|| self.ast.to_string())
             }
             LosslessPolicy::Text { text, slots } => {
                 if slots.is_empty() {
@@ -4367,6 +4660,18 @@ impl FromStr for Policy {
     fn from_str(policy: &str) -> Result<Self, Self::Err> {
         Self::parse(None, policy)
     }
+}
+
+/// Returns `false` if `template` cannot be printed as Cedar syntax that parses.
+///
+/// Printing an AST that was not parsed from Cedar syntax (e.g., one built from
+/// JSON) may produce text the parser rejects, such as `offset()` for a
+/// method-style extension function call with no receiver.
+/// [`ast::Template::try_validate`] already checks the invariants the parser
+/// guarantees (it is used to validate decoded protobufs), so we reuse it here
+/// instead of duplicating those checks or re-parsing the printed text.
+fn has_cedar_syntax(template: &ast::Template) -> bool {
+    template.clone().try_validate().is_ok()
 }
 
 /// Lossless representation of a template (no slot values).
@@ -4750,6 +5055,16 @@ impl Expression {
     }
 }
 
+impl Expression {
+    /// Parse an [`Expression`] from Cedar syntax, rejecting if its depth
+    /// exceeds `depth_limit`.
+    pub fn parse_with_depth_limit(src: &str, depth_limit: usize) -> Result<Self, ParseErrors> {
+        parser::parse_expr_with_depth_limit(src, Some(depth_limit))
+            .map(Expression)
+            .map_err(Into::into)
+    }
+}
+
 impl FromStr for Expression {
     type Err = ParseErrors;
 
@@ -4929,6 +5244,19 @@ fn duration_extension_name() -> ast::Name {
         reason = "This is a constant and is known to be safe, verified by a test"
     )]
     ast::Name::unqualified_name("duration".parse().unwrap())
+}
+
+impl RestrictedExpression {
+    /// Parse a [`RestrictedExpression`] from Cedar syntax, rejecting if its
+    /// depth exceeds `depth_limit`.
+    pub fn parse_with_depth_limit(
+        src: &str,
+        depth_limit: usize,
+    ) -> Result<Self, RestrictedExpressionParseError> {
+        cedar_policy_core::parser::parse_restrictedexpr_with_depth_limit(src, Some(depth_limit))
+            .map(RestrictedExpression)
+            .map_err(Into::into)
+    }
 }
 
 impl FromStr for RestrictedExpression {
@@ -5134,11 +5462,7 @@ impl Request {
     ///
     /// Note that you can create the `EntityUid`s using `.parse()` on any
     /// string (via the `FromStr` implementation for `EntityUid`).
-    /// The principal, action, and resource fields are optional to support
-    /// the case where these fields do not contribute to authorization
-    /// decisions (e.g., because they are not used in your policies).
-    /// If any of the fields are `None`, we will automatically generate
-    /// a unique entity UID that is not equal to any UID in the store.
+    ///
     ///
     /// If `schema` is present, this constructor will validate that the
     /// `Request` complies with the given `schema`.

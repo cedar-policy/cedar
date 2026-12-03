@@ -16,19 +16,135 @@ Cedar Language Version: TBD
 
 ### Added
 
-- For the experimental `tpe` feature, TPE now reduces `has`, `hasTag`, `in` and `==` applied to non-erroring but unknown expressions when the schema provides enough information to determine the concrete value of the operation.
+- Implemented [RFC 71 (trailing commas)](https://github.com/cedar-policy/rfcs/blob/main/text/0071-trailing-commas.md)
+  for bracketed lists in the Cedar schema syntax: entity type lists (`in [A, B,]`, `principal: [A, B,]`),
+  action parent lists (`in ["a", "b",]`) and enum choices (`enum ["a", "b",]`). (#1605)
 
 ### Changed
 
-- `EntityUid::from_str()` is faster (~15-30x on the `EntityUid parsing` benchmark), as it no longer
-  parses the string and renders the result back out to check that the input was normalized. The same
-  optimization was applied to `from_normalized_str()` for `InternalName`, `UnreservedId` and `AnyId`.
+- Validating a large policy set with many errors is faster, as hashing a source location no longer hashes the
+  whole policy text (#2598).
+- The `datetime` extension no longer depends on the unmaintained `chrono` crate. The parts of `chrono` 0.4.45
+  that Cedar uses are now vendored in `cedar-policy-core`. Datetime behavior is unchanged.
+- `Schema::schema_link` now permits enumerated entity types in multiple partial schemas when their possible values
+  agree, independent of declaration order.
+- External entity types in partial schemas can now have enumerated entity types as direct or transitive ancestors.
+  An external declaration still cannot be resolved by linking it to an enum definition.
+- Parse errors suggest `&&` and `||` for mistaken logical operators `and`, `or`, `&`, and `|` (#944).
+- `Debug` for `PolicySet` now prints each policy and template as Cedar text keyed by id, and the template of each
+  template-linked policy, instead of the internal representation with its source locations (#1254).
 - Policy validation is faster for schemas with many request environments. The validator now
   skips request environments the policy scope rules out by checking the scope against the
   schema hierarchy, caching results per action and entity type.
   Validation results are unchanged.
+
+### Fixed
+
+- The validator now rejects a template-linked policy whose slot is filled with an entity of an enumerated entity type
+  but an eid that is not one of the declared choices, as it already does for the equivalent static policy. Such a link
+  would have been reported as a warning, and results in a policy that never applies (#2715).
+- Added calls to `stacker` to guard against stack overflows when computing the transitive closure of a deep entity hierarchy (#2718).
+- Schema errors list undefined types in lexicographic order by their displayed names. The first name
+  determines the help message and source location (#833).
+
+## [4.15.0] - 2026-11-16
+
+Cedar Language Version: 4.7
+
+### Added
+
+- Stabilized [RFC 99 (variadic `isInRange`)](https://github.com/cedar-policy/rfcs/blob/main/text/0099-ip-is-in-range-list.md), removing
+  the experimental `variadic-is-in-range` feature flag and enabling the functionality by default.
+
+### Changed
+
+- The Cedar schema parser is now faster (~2-6x on benchmarks in `cedar-spec/cedar-benchmarking`) as a result of
+  avoiding re-parsing ids (#2659).
+- The policy formatter now writes attributes that are valid identifiers without quotes, so `principal["name"]`
+  becomes `principal.name` and `principal has "name"` becomes `principal has name` (#2118).
+- In the protobuf experimental feature, a protobuf `Schema` message has a new field `type_defs`, and `Type`
+  a new variant `type_ref` that represents a reference to a type definition: a shared record type is encoded
+  once as a type_def and referred to. Nested shared records now have an encoding linear in the schema size
+  instead of exponential. A type converted on its own, outside a `Schema` message, has no `type_defs` and is
+  still encoded as its expansion.
+  Previous encodings still decode, but readers older than this change can't decode a `type_ref`.
+
+### Added
+
+- `*_with_depth_limit` parsing functions for `PolicySet`, `Policy`, and `Template` (Cedar and JSON formats), and for
+  `Expression` and `RestrictedExpression` (Cedar format), to avoid stack overflows on deeply nested input. See the crate
+  documentation for choosing a limit. (#2383)
+
+## [4.14.1] - 2026-11-02
+
+Cedar Language Version: 4.6
+
+### Fixed
+
+- Fixed `Entities::upsert_entities` keeping a stale ancestor when the same entity is given more than
+  once in one batch.
+- The policy formatter no longer puts a line break between a method name and its argument list when it splits
+  a long attribute access chain (#2119).
+- `Policy::to_cedar()` and `PolicySet::to_cedar()` now return `None` for policies and templates (e.g., from
+  JSON) that cannot be represented in Cedar syntax, such as a method-style extension function call with no
+  receiver (`{"offset": []}`) or an extended `has` with a non-identifier attribute. Previously they returned
+  Cedar text that failed to parse (#2116).
+
+## [4.14.0] - 2026-10-17
+
+Cedar Language Version: 4.6
+
+### Added
+
+- Cedar now supports the `external` keyword to declare undefined entity type and action.
+- `Schema` can now hold a partial schema, one that still has `external` declarations.
+- `Schema::is_complete` reports whether any external entity type or action remain.
+- `Schema::external_entity_types`,
+  `Schema::defined_entity_types`, `Schema::external_actions` and `Schema::defined_actions` list the
+  declarations on each side of that split (#2615).
+- `Schema::schema_link` links any number of schemas, resolving each `external` declaration against a
+  definition of the same name, and may itself return a partial schema that holds external entity type or action. `Schema::schema_link_complete`
+  additionally requires the result to be complete. Both report the new `LinkError` (#2615).
+- The new `ValidationError::IncompleteSchema` reports that policy validation was given a partial
+  schema (#2615).
+- The FFI gains `link_schemas` and `schema_completeness`, with the usual `_json` and `_json_str`
+  variants, exposed to JavaScript as `linkSchemas` and `schemaCompleteness` (#2615).
+- The protobuf encoding of a schema now carries `external` declarations, so a partial schema can be
+  encoded and decoded (#2621).
+- For the experimental `tpe` feature, TPE now reduces `has`, `hasTag`, `in` and `==` applied to non-erroring but unknown expressions when the schema provides enough information to determine the concrete value of the operation.
+
+### Changed
+
+- All existing API behavior remain unchanged for inputs that do not involve the new `external` keyword.
+- Several `Schema` methods now have a defined behavior for `external` declarations: `Schema::entity_types`
+  and `Schema::actions` list them, `Schema::action_entities` excludes external actions, `Schema::principals_for_action` and
+  `Schema::resources_for_action` return `Some` with an empty iterator for external actions
+  and `Schema::ancestors` finds an external entity type and includes its declared parent types
+  in the hierarchy (#2615).
+- `Validator::validate` and `Validator::validate_with_level` refuse a partial schema, reporting
+  `ValidationError::IncompleteSchema`. Only a complete schema can be used to validate policies (#2615).
+- `Request::new` accepts a partial schema that holds `external` declarations, and refuses a request whose
+  action is external.
+- `Entities::from_json_value` and friends likewise accept a partial schema and
+  refuse an entity whose own type is external, while an entity of a defined type may refer to an
+  external type in its attributes, tags and ancestors (#2615).
+- `Context::from_json_value` and friends report `ContextJsonError::MissingAction` for an external
+  action, as they already did for an absent one, and the error message changed accordingly (#2615).
+- `EntityUid::from_str()` is faster (~15-30x on the `EntityUid parsing` benchmark), as it no longer
+  parses the string and renders the result back out to check that the input was normalized. The same
+  optimization was applied to `from_normalized_str()` for `InternalName`, `UnreservedId` and `AnyId`.
+- `Authorizer::is_authorized()` is faster (~1.8x on the `is_authorized` benchmark, ~3x on a
+  1,000-policy set), as each policy's condition is now built once instead of on every evaluation.
 - Remove support for policy templates in the deprecated `entity-manifest` feature. Policy templates
   were previously accepted, but slots were not included in the manifest.
+
+### Fixed
+
+- `Entities::from_json_value()`, `from_json_str()`, `from_json_file()`, and `from_entities()` now return the same
+  error every time for the same input when more than one entity, attribute, tag, or ancestor is invalid. Previously
+  the reported error depended on `HashMap` iteration order and could change between calls. Schema conformance errors
+  are now reported for the entity with the smallest `EntityUid`, and within an entity for the lexicographically
+  smallest attribute or tag name (#2504).
 
 ## [4.13.0] - 2026-09-15
 

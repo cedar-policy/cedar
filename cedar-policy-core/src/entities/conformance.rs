@@ -28,7 +28,7 @@ use err::{
 use miette::Diagnostic;
 use nonempty::NonEmpty;
 use smol_str::SmolStr;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use thiserror::Error;
 
 /// Struct used to check whether entities conform to a schema
@@ -72,23 +72,39 @@ impl<S: Schema> EntitySchemaConformanceChecker<'_, S> {
         schema_etype: &impl EntityTypeDescription,
     ) -> Result<(), EntitySchemaConformanceError> {
         // For each ancestor that actually appears in `entity`, ensure the
-        // ancestor type is allowed by the schema
-        for ancestor_euid in ancestors {
-            validate_euid(self.schema, ancestor_euid)?;
-            let ancestor_type = ancestor_euid.entity_type();
-            if schema_etype.allowed_parent_types().contains(ancestor_type) {
-                // note that `allowed_parent_types()` was transitively
-                // closed, so it's actually `allowed_ancestor_types()`
-                //
-                // thus, the check passes in this case
-            } else {
-                return Err(EntitySchemaConformanceError::invalid_ancestor_type(
+        // ancestor type is allowed by the schema.
+        // Ancestors are typically stored in a `HashSet`, whose iteration order
+        // is arbitrary. To keep the error deterministic, if several ancestors
+        // are invalid we report the error for the smallest one, calling
+        // `validate_euid` once per ancestor and building the invalid ancestor
+        // type error only for the smallest one.
+        //
+        // note that `allowed_parent_types()` was transitively closed, so it's
+        // actually `allowed_ancestor_types()`
+        let allowed_ancestor_types = schema_etype.allowed_parent_types();
+        // For each invalid ancestor, keep the `validate_euid` error if there is
+        // one, or `None` if only its type is not allowed.
+        match ancestors
+            .filter_map(
+                |ancestor_euid| match validate_euid(self.schema, ancestor_euid) {
+                    Err(err) => Some((ancestor_euid, Some(err))),
+                    Ok(()) if !allowed_ancestor_types.contains(ancestor_euid.entity_type()) => {
+                        Some((ancestor_euid, None))
+                    }
+                    Ok(()) => None,
+                },
+            )
+            .min_by_key(|(ancestor_euid, _)| *ancestor_euid)
+        {
+            Some((_, Some(err))) => Err(err.into()),
+            Some((ancestor_euid, None)) => {
+                Err(EntitySchemaConformanceError::invalid_ancestor_type(
                     uid.clone(),
-                    ancestor_type.clone(),
-                ));
+                    ancestor_euid.entity_type().clone(),
+                ))
             }
+            None => Ok(()),
         }
-        Ok(())
     }
 
     /// Validate attributes of an entity
@@ -98,7 +114,7 @@ impl<S: Schema> EntitySchemaConformanceChecker<'_, S> {
         attrs: impl Iterator<Item = (&'a SmolStr, &'a PartialValue)>,
         schema_etype: &impl EntityTypeDescription,
     ) -> Result<(), EntitySchemaConformanceError> {
-        let attrs: HashMap<&SmolStr, &PartialValue> = attrs.collect();
+        let attrs: BTreeMap<&SmolStr, &PartialValue> = attrs.collect();
         // Ensure that all required attributes for `etype` are actually
         // included in `entity`
         for required_attr in schema_etype.required_attrs() {
@@ -159,7 +175,7 @@ impl<S: Schema> EntitySchemaConformanceChecker<'_, S> {
         tags: impl Iterator<Item = (&'a SmolStr, &'a PartialValue)>,
         schema_etype: &impl EntityTypeDescription,
     ) -> Result<(), EntitySchemaConformanceError> {
-        let tags: HashMap<&SmolStr, &PartialValue> = tags.collect();
+        let tags: BTreeMap<&SmolStr, &PartialValue> = tags.collect();
         match schema_etype.tag_type() {
             None => {
                 if let Some((k, _)) = tags.iter().next() {
@@ -210,6 +226,11 @@ impl<S: Schema> EntitySchemaConformanceChecker<'_, S> {
             let schema_etype = self.schema.entity_type(etype).ok_or_else(|| {
                 EntitySchemaConformanceError::unexpected_entity_type(self.schema, uid.clone())
             })?;
+
+            // An entity of an external type cannot be validated.
+            if schema_etype.is_external() {
+                return Err(err::ExternalEntityTypeError { uid: uid.clone() }.into());
+            }
 
             validate_euid(self.schema, uid)?;
             self.validate_entity_attributes(uid, entity.attrs(), &schema_etype)?;
@@ -513,6 +534,7 @@ pub enum TypecheckError {
 #[cfg(test)]
 mod test_typecheck {
     use std::collections::BTreeMap;
+    use std::sync::Arc;
 
     use cool_asserts::assert_matches;
     use miette::Report;
@@ -722,7 +744,7 @@ mod test_typecheck {
                 attrs: BTreeMap::from([(
                     "a".to_smolstr(),
                     AttributeType {
-                        attr_type: SchemaType::Long,
+                        attr_type: Arc::new(SchemaType::Long),
                         required: true,
                     },
                 )]),
@@ -737,7 +759,7 @@ mod test_typecheck {
                 attrs: BTreeMap::from([(
                     "a".to_smolstr(),
                     AttributeType {
-                        attr_type: SchemaType::Long,
+                        attr_type: Arc::new(SchemaType::Long),
                         required: false,
                     },
                 )]),
@@ -767,7 +789,7 @@ mod test_typecheck {
         assert_matches!(
             typecheck_restricted_expr_against_schematype(
                 BorrowedRestrictedExpr::new(&"{a: false}".parse().unwrap()).unwrap(),
-                &SchemaType::Record { attrs: BTreeMap::from([("a".to_smolstr(), AttributeType { attr_type: SchemaType::Long, required: true })]), open_attrs: false },
+                &SchemaType::Record { attrs: BTreeMap::from([("a".to_smolstr(), AttributeType { attr_type: Arc::new(SchemaType::Long), required: true })]), open_attrs: false },
                 Extensions::all_available(),
             ),
             Err(e@TypecheckError::TypeMismatch(_)) => {
@@ -781,7 +803,7 @@ mod test_typecheck {
         assert_matches!(
             typecheck_restricted_expr_against_schematype(
                 BorrowedRestrictedExpr::new(&"{a: {}}".parse().unwrap()).unwrap(),
-                &SchemaType::Record { attrs: BTreeMap::from([("a".to_smolstr(), AttributeType { attr_type: SchemaType::Long, required: false })]), open_attrs: false },
+                &SchemaType::Record { attrs: BTreeMap::from([("a".to_smolstr(), AttributeType { attr_type: Arc::new(SchemaType::Long), required: false })]), open_attrs: false },
                 Extensions::all_available(),
             ),
             Err(e@TypecheckError::TypeMismatch(_)) => {
@@ -795,7 +817,7 @@ mod test_typecheck {
         assert_matches!(
             typecheck_restricted_expr_against_schematype(
                 BorrowedRestrictedExpr::new(&"{}".parse().unwrap()).unwrap(),
-                &SchemaType::Record { attrs: BTreeMap::from([("a".to_smolstr(), AttributeType { attr_type: SchemaType::Long, required: true })]), open_attrs: false },
+                &SchemaType::Record { attrs: BTreeMap::from([("a".to_smolstr(), AttributeType { attr_type: Arc::new(SchemaType::Long), required: true })]), open_attrs: false },
                 Extensions::all_available(),
             ),
             Err(e@TypecheckError::TypeMismatch(_)) => {
@@ -809,7 +831,7 @@ mod test_typecheck {
         assert_matches!(
             typecheck_restricted_expr_against_schematype(
                 BorrowedRestrictedExpr::new(&"{a: 1, b: 1}".parse().unwrap()).unwrap(),
-                &SchemaType::Record { attrs: BTreeMap::from([("a".to_smolstr(), AttributeType { attr_type: SchemaType::Long, required: true })]), open_attrs: false },
+                &SchemaType::Record { attrs: BTreeMap::from([("a".to_smolstr(), AttributeType { attr_type: Arc::new(SchemaType::Long), required: true })]), open_attrs: false },
                 Extensions::all_available(),
             ),
             Err(e@TypecheckError::TypeMismatch(_)) => {
@@ -823,7 +845,7 @@ mod test_typecheck {
         assert_matches!(
             typecheck_restricted_expr_against_schematype(
                 BorrowedRestrictedExpr::new(&"{b: 1}".parse().unwrap()).unwrap(),
-                &SchemaType::Record { attrs: BTreeMap::from([("a".to_smolstr(), AttributeType { attr_type: SchemaType::Long, required: false })]), open_attrs: false },
+                &SchemaType::Record { attrs: BTreeMap::from([("a".to_smolstr(), AttributeType { attr_type: Arc::new(SchemaType::Long), required: false })]), open_attrs: false },
                 Extensions::all_available(),
             ),
             Err(e@TypecheckError::TypeMismatch(_)) => {

@@ -24,7 +24,7 @@
 //! environment: using this reduction for verification will neither miss bugs
 //! (soundness) nor produce false positives (completeness).
 
-use std::sync::Arc;
+use super::arc_ord::ArcOrd;
 
 use cedar_policy_core::ast::{BinaryOp, Expr, ExprKind, UnaryOp, Var};
 
@@ -270,7 +270,7 @@ pub fn compile_app2(op2: BinaryOp, t1: Term, t2: Term, es: &SymEntities) -> Resu
             es.ancestors_of_type(&ety1, &ety2).cloned(),
         ))),
         (In, Entity { ety: ety1 }, Set { ty }) if matches!(*ty, Entity { .. }) => {
-            match Arc::unwrap_or_clone(ty) {
+            match ArcOrd::unwrap_or_clone(ty) {
                 Entity { ety: ety2 } => Ok(some_of(compile_in_set(
                     t1,
                     t2,
@@ -523,7 +523,6 @@ pub fn compile_call2(
     compile_call2_error(xty, xty, enc, t1, t2)
 }
 
-#[cfg(feature = "variadic-is-in-range")]
 // Use directly for encoding calls that can error with n arguments
 pub fn compile_call_n_error(
     xty: ExtType,
@@ -562,7 +561,6 @@ pub fn compile_call_n_error(
     }
 }
 
-#[cfg(feature = "variadic-is-in-range")]
 // Use directly for encoding calls that cannot error with n arguments
 pub fn compile_call_n(
     xty: ExtType,
@@ -639,26 +637,12 @@ pub fn compile_call(xfn: &cedar_policy_core::ast::Name, ts: Vec<Term>) -> Result
             compile_call1(ExtType::IpAddr, extfun::is_multicast, t1)
         }
         ("isInRange", n) => {
-            #[cfg(feature = "variadic-is-in-range")]
             if n < 2 {
                 Err(CompileError::TypeError)
             } else {
                 let mut ts = ts;
                 let t = ts.remove(0);
                 compile_call_n(ExtType::IpAddr, n - 1, extfun::is_in_range, t, ts)
-            }
-
-            #[cfg(not(feature = "variadic-is-in-range"))]
-            if n != 2 {
-                Err(CompileError::TypeError)
-            } else {
-                let (t1, t2) = extract_first2(ts);
-                compile_call2(
-                    ExtType::IpAddr,
-                    |t1, t2| extfun::is_in_range(t1, vec![t2]),
-                    t1,
-                    t2,
-                )
             }
         }
         ("datetime", 1) => {
@@ -891,7 +875,7 @@ mod decimal_tests {
     fn test_valid(str: &str, rep: i64) {
         assert_eq!(
             compile(&dec_lit(str), &sym_env()).unwrap(),
-            Term::Some(Arc::new(Term::Prim(TermPrim::Ext(Ext::Decimal {
+            Term::Some(ArcOrd::new(Term::Prim(TermPrim::Ext(Ext::Decimal {
                 d: Decimal(rep)
             })))),
             "{str}"
@@ -916,7 +900,7 @@ mod decimal_tests {
     fn test_valid_bool_simpl_expr(str: &str, res: bool) {
         assert_eq!(
             compile(&parse_expr(str), &sym_env()).unwrap(),
-            Term::Some(Arc::new(Term::Prim(TermPrim::Bool(res)))),
+            Term::Some(ArcOrd::new(Term::Prim(TermPrim::Bool(res)))),
             "{str}"
         )
     }
@@ -1068,7 +1052,7 @@ mod datetime_tests {
     fn test_valid_datetime_constructor(str: &str, rep: i64) {
         assert_eq!(
             compile(&datetime_lit(str), &datetime_sym_env()).unwrap(),
-            Term::Some(Arc::new(Term::Prim(TermPrim::Ext(Ext::Datetime {
+            Term::Some(ArcOrd::new(Term::Prim(TermPrim::Ext(Ext::Datetime {
                 dt: Datetime::from(rep)
             })))),
             "{str}"
@@ -1090,7 +1074,7 @@ mod datetime_tests {
     fn test_valid_duration_constructor(str: &str, rep: i64) {
         assert_eq!(
             compile(&duration_lit(str), &duration_sym_env()).unwrap(),
-            Term::Some(Arc::new(Term::Prim(TermPrim::Ext(Ext::Duration {
+            Term::Some(ArcOrd::new(Term::Prim(TermPrim::Ext(Ext::Duration {
                 d: Duration::from(rep)
             })))),
             "{str}"
@@ -1271,7 +1255,7 @@ mod datetime_tests {
     fn test_valid_datetime_simpl_expr(str: &str, rep: i64) {
         assert_eq!(
             compile(&parse_expr(str), &datetime_sym_env()).unwrap(),
-            Term::Some(Arc::new(Term::Prim(TermPrim::Ext(Ext::Datetime {
+            Term::Some(ArcOrd::new(Term::Prim(TermPrim::Ext(Ext::Datetime {
                 dt: Datetime::from(rep)
             })))),
             "{str}"
@@ -1282,7 +1266,7 @@ mod datetime_tests {
     fn test_valid_duration_simpl_expr(str: &str, rep: i64) {
         assert_eq!(
             compile(&parse_expr(str), &duration_sym_env()).unwrap(),
-            Term::Some(Arc::new(Term::Prim(TermPrim::Ext(Ext::Duration {
+            Term::Some(ArcOrd::new(Term::Prim(TermPrim::Ext(Ext::Duration {
                 d: Duration::from(rep)
             })))),
             "{str}"
@@ -1292,7 +1276,7 @@ mod datetime_tests {
     fn test_valid_bool_simpl_expr(str: &str, res: bool) {
         assert_eq!(
             compile(&parse_expr(str), &datetime_sym_env()).unwrap(),
-            Term::Some(Arc::new(Term::Prim(TermPrim::Bool(res)))),
+            Term::Some(ArcOrd::new(Term::Prim(TermPrim::Bool(res)))),
             "{str}"
         )
     }
@@ -1442,7 +1426,6 @@ mod datetime_tests {
     }
 
     #[test]
-    #[cfg(feature = "variadic-is-in-range")]
     fn test_ipaddr_simpl_comp_expr_variadic_is_in_range() {
         // Basic single range test (already working)
         test_valid_bool_simpl_expr(r#"ip("192.168.0.1").isInRange(ip("192.168.0.1/24"))"#, true);
@@ -1519,7 +1502,6 @@ mod datetime_tests {
     // `isInRange` needs a target plus at least one range. Fewer arguments than that
     // must not compile, matching the arity error the evaluator raises.
     #[test]
-    #[cfg(feature = "variadic-is-in-range")]
     fn test_ipaddr_variadic_is_in_range_requires_a_range() {
         let is_in_range =
             Name::parse_unqualified_name("isInRange").expect("should be a valid identifier");
@@ -1600,31 +1582,31 @@ pub(crate) mod ext_has_attr_tests {
     fn test_ext_has_attr() {
         assert_compiles_to(
             "context has rec.x",
-            Term::Some(Arc::new(Term::Prim(TermPrim::Bool(true)))),
+            Term::Some(ArcOrd::new(Term::Prim(TermPrim::Bool(true)))),
         );
         assert_compiles_to(
             "context has rec.sub.y",
-            Term::Some(Arc::new(Term::Prim(TermPrim::Bool(true)))),
+            Term::Some(ArcOrd::new(Term::Prim(TermPrim::Bool(true)))),
         );
         assert_compiles_to(
             "context has rec.nonexistent",
-            Term::Some(Arc::new(Term::Prim(TermPrim::Bool(false)))),
+            Term::Some(ArcOrd::new(Term::Prim(TermPrim::Bool(false)))),
         );
         assert_compiles_to(
             "context has nonexistent.x",
-            Term::Some(Arc::new(Term::Prim(TermPrim::Bool(false)))),
+            Term::Some(ArcOrd::new(Term::Prim(TermPrim::Bool(false)))),
         );
         assert_compiles_to(
             "context has rec.sub.nonexistent",
-            Term::Some(Arc::new(Term::Prim(TermPrim::Bool(false)))),
+            Term::Some(ArcOrd::new(Term::Prim(TermPrim::Bool(false)))),
         );
         assert_compiles_to(
             "context has rec.nonexistent.sub",
-            Term::Some(Arc::new(Term::Prim(TermPrim::Bool(false)))),
+            Term::Some(ArcOrd::new(Term::Prim(TermPrim::Bool(false)))),
         );
         assert_compiles_to(
             "principal has thing2.id",
-            Term::Some(Arc::new(Term::Prim(TermPrim::Bool(true)))),
+            Term::Some(ArcOrd::new(Term::Prim(TermPrim::Bool(true)))),
         );
         // Terms that don't compile to true/false
         // entity base, optional then present

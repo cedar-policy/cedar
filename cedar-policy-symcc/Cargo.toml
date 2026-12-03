@@ -2,7 +2,7 @@
 name = "cedar-policy-symcc"
 edition.workspace = true
 rust-version.workspace = true
-version = "0.7.0"
+version = "0.9.0"
 license.workspace = true
 categories.workspace = true
 description = "Symbolic Cedar Compiler (SymCC): translates queries about Cedar policies to SMT"
@@ -11,8 +11,8 @@ homepage.workspace = true
 repository.workspace = true
 
 [dependencies]
-cedar-policy = { path = "../cedar-policy", version = "=4.13.0" }
-cedar-policy-core = { path = "../cedar-policy-core", version = "=4.13.0" }
+cedar-policy = { path = "../cedar-policy", version = "=4.15.0" }
+cedar-policy-core = { path = "../cedar-policy-core", version = "=4.15.0" }
 async-recursion = "1.1"
 itertools = "0.15"
 ref-cast = "1.0"
@@ -21,20 +21,18 @@ thiserror = "2.0"
 tokio = { version = "1.52", features = ["io-util", "process", "sync", "time", "rt"] }
 num-bigint = "0.5"
 num-traits = "0.2"
-chrono = "0.4.45"
 miette = "7.6.0"
 nonempty = "0.12.0"
 
 [dev-dependencies]
 miette = { version = "7.6.0", features = ["fancy"] }
 tokio = { version = "1.52", features = ["full"] } # for `tokio::test` unit tests
-rstest = "0.27.0"
+rstest = "0.29.0"
 cool_asserts = "2.0"
 insta = "1.47"
 
 [features]
-experimental = ["variadic-is-in-range"]
-variadic-is-in-range = []
+experimental = []
 
 [lints]
 workspace = true

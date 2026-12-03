@@ -21,7 +21,7 @@
 //! computed to obtain a `descendants` relation.
 
 use crate::{
-    ast::{Entity, EntityType, EntityUID, InternalName, Name, UnreservedId},
+    ast::{Entity, EntityType, EntityUID, Id, InternalName, Name, UnreservedId},
     entities::{err::EntitiesError, Entities, TCComputation},
     extensions::Extensions,
     parser::Loc,
@@ -30,13 +30,12 @@ use crate::{
 };
 use educe::Educe;
 use itertools::Itertools;
-use namespace_def::EntityTypeFragment;
+use namespace_def::{ActionFragmentKind, EntityTypeFragment};
 use nonempty::NonEmpty;
 #[cfg(feature = "extended-schema")]
 use smol_str::SmolStr;
 use smol_str::ToSmolStr;
 use std::collections::{hash_map::Entry, BTreeSet, HashMap, HashSet};
-use std::str::FromStr;
 use std::sync::{Arc, OnceLock};
 
 use crate::validator::{
@@ -50,6 +49,7 @@ use crate::validator::{
 mod action;
 pub use action::ValidatorActionId;
 pub(crate) use action::ValidatorApplySpec;
+pub(crate) use action::{DefinedValidatorActionId, ValidatorActionIdKind};
 mod entity_type;
 pub use entity_type::{ValidatorEntityType, ValidatorEntityTypeKind};
 mod namespace_def;
@@ -246,6 +246,16 @@ pub struct LocatedNamespace {
     pub def_loc: Option<Loc>,
 }
 
+/// A name that a [`ValidatorSchema`] declares `external` (RFC 116) without
+/// defining it. See [`ValidatorSchema::unresolved_declarations`].
+#[derive(Clone, Copy, Debug)]
+pub enum UnresolvedDeclaration<'a> {
+    /// An entity type declared `external`
+    EntityType(&'a ValidatorEntityType),
+    /// An action declared `external`
+    Action(&'a ValidatorActionId),
+}
+
 /// Internal representation of the schema for use by the validator.
 ///
 /// In this representation, all common types are fully expanded, and all entity
@@ -341,6 +351,24 @@ impl ValidatorSchema {
             #[cfg(feature = "extended-schema")]
             HashSet::new(),
         )
+    }
+
+    /// Take the entity types and the actions, consuming the schema.
+    ///
+    /// The inverse of [`ValidatorSchema::new_from_maps`], and the way to reuse
+    /// a schema's declarations without cloning them. The caches a schema holds
+    /// are derived from these two maps and are rebuilt on the way back in.
+    ///
+    /// Under the `extended-schema` feature the source locations of the common
+    /// types and of the namespaces are not part of either map, so a schema put
+    /// back together from these loses them.
+    pub(crate) fn into_parts(
+        self,
+    ) -> (
+        HashMap<EntityType, ValidatorEntityType>,
+        HashMap<EntityUID, ValidatorActionId>,
+    ) {
+        (self.entity_types, self.action_ids)
     }
 
     /// for internal use: version of `new()` which takes the maps directly, rather than constructing them.
@@ -466,11 +494,14 @@ impl ValidatorSchema {
             // applies_to sets. The context type is shared (via `Arc`) across all
             // the P×R envs of a single action.
             self.action_ids()
-                .flat_map(|action| {
-                    let ctx = Arc::new(action.context.clone());
-                    action.applies_to_principals().flat_map(move |principal| {
+                // An external action contributes no request environments: it
+                // has no context type, and nothing is applicable to it.
+                .filter_map(|action| Some((action, action.defined()?)))
+                .flat_map(|(action, defined)| {
+                    let ctx = Arc::new(defined.context.clone());
+                    defined.applies_to_principals().flat_map(move |principal| {
                         let ctx = Arc::clone(&ctx);
-                        action
+                        defined
                             .applies_to_resources()
                             .map(move |resource| UnlinkedRequestEnv {
                                 principal: principal.clone(),
@@ -663,7 +694,7 @@ impl ValidatorSchema {
                     "expected all primitive and extension type names to be unqualified"
                 );
                 fragments.push(single_alias_in_empty_namespace(
-                    tyname.basename().clone(),
+                    tyname.basename(),
                     tyname.as_ref().qualify_with(Some(&InternalName::__cedar())),
                     None, // there is no source loc associated with the builtin definitions of primitive and extension types
                 ));
@@ -757,6 +788,16 @@ impl ValidatorSchema {
                 let descendants = entity_children.remove(&name).unwrap_or_default();
 
                 match entity_type {
+                    // `parents` was already inverted into `entity_children`
+                    // above, which is where `descendants` comes from.
+                    EntityTypeFragment::External { parents: _ } => Ok((
+                        name.clone(),
+                        ValidatorEntityType::new_external(
+                            name.clone(),
+                            descendants,
+                            name.loc().cloned(),
+                        ),
+                    )),
                     EntityTypeFragment::Enum(choices) => Ok((
                         name.clone(),
                         ValidatorEntityType::new_enum(
@@ -825,25 +866,36 @@ impl ValidatorSchema {
             .into_iter()
             .map(|(name, action)| -> Result<_> {
                 let descendants = action_children.remove(&name).unwrap_or_default();
-                let context = try_jsonschema_type_into_validator_type(
-                    action.context,
-                    extensions,
-                    &common_types,
-                )?
-                .ty;
-                let Type::Record { .. } = context else {
-                    return Err(ContextOrShapeNotRecordError {
-                        ctx_or_shape: ContextOrShape::ActionContext(name),
+                let kind = match action.kind {
+                    ActionFragmentKind::External => ValidatorActionIdKind::External,
+                    ActionFragmentKind::Defined {
+                        context,
+                        applies_to,
+                    } => {
+                        let context = try_jsonschema_type_into_validator_type(
+                            context,
+                            extensions,
+                            &common_types,
+                        )?
+                        .ty;
+                        let Type::Record { .. } = context else {
+                            return Err(ContextOrShapeNotRecordError {
+                                ctx_or_shape: ContextOrShape::ActionContext(name),
+                            }
+                            .into());
+                        };
+                        ValidatorActionIdKind::Defined(DefinedValidatorActionId {
+                            applies_to,
+                            context,
+                        })
                     }
-                    .into());
                 };
                 Ok((
                     name.clone(),
                     ValidatorActionId {
                         name,
-                        applies_to: action.applies_to,
+                        kind,
                         descendants,
-                        context,
                         loc: action.loc,
                     },
                 ))
@@ -881,7 +933,7 @@ impl ValidatorSchema {
             entity_children.into_keys(),
             &action_ids,
             action_children.into_keys(),
-            common_types.into_values(),
+            common_types.values(),
         )?;
         Ok(ValidatorSchema::new_from_maps(
             entity_types,
@@ -897,13 +949,13 @@ impl ValidatorSchema {
     /// the set of declared entity type or action names.
     /// This function assumes that all entity types are fully qualified, which
     /// is indicated by the use of the [`EntityType`] and [`EntityUID`] types.
-    fn check_for_undeclared(
+    fn check_for_undeclared<'a>(
         all_defs: &AllDefs,
         entity_types: &HashMap<EntityType, ValidatorEntityType>,
         undeclared_parent_entities: impl IntoIterator<Item = EntityType>,
         action_ids: &HashMap<EntityUID, ValidatorActionId>,
         undeclared_parent_actions: impl IntoIterator<Item = EntityUID>,
-        common_types: impl IntoIterator<Item = LocatedType>,
+        common_types: impl IntoIterator<Item = &'a LocatedType>,
     ) -> Result<()> {
         // When we constructed `entity_types`, we removed entity types from  the
         // `entity_children` map as we encountered a declaration for that type.
@@ -917,25 +969,30 @@ impl ValidatorSchema {
         // `descendants` list were declared because the list is a result of
         // inverting the `memberOf` relationship which mapped declared entity
         // types to their parent entity types.
-        for entity_type in entity_types.values() {
-            for (_, attr_typ) in entity_type.attributes().iter() {
-                Self::check_undeclared_in_type(&attr_typ.attr_type, all_defs, &mut undeclared_e);
+        let tys = TypeIterator::new(
+            entity_types
+                .values()
+                .flat_map(|ety| ety.attributes().iter())
+                .map(|(_, attr_ty)| attr_ty.attr_type.as_ref())
+                .chain(common_types.into_iter().map(|common_type| &common_type.ty))
+                .chain(action_ids.values().filter_map(ValidatorActionId::context))
+                .collect(),
+        );
+        for ty in tys {
+            if let Type::Entity(EntityKind::Entity(lub)) = ty {
+                for name in lub.iter() {
+                    if !all_defs.is_defined_as_entity(name.as_ref().as_ref()) {
+                        undeclared_e.insert(name.clone());
+                    }
+                }
             }
-        }
-
-        // Check for undeclared entity types within common types.
-        for common_type in common_types {
-            Self::check_undeclared_in_type(&common_type.ty, all_defs, &mut undeclared_e);
         }
 
         // Undeclared actions in a `memberOf` list.
         let undeclared_a = undeclared_parent_actions.into_iter();
-        // For actions, we check entity references in the context attribute
-        // types and `appliesTo` lists. See the `entity_types` loop for why the
-        // `descendants` list is not checked.
+        // For actions, we also check entity references in the `appliesTo`
+        // lists.
         for action in action_ids.values() {
-            Self::check_undeclared_in_type(&action.context, all_defs, &mut undeclared_e);
-
             for p_entity in action.applies_to_principals() {
                 if !entity_types.contains_key(p_entity) {
                     undeclared_e.insert(p_entity.clone());
@@ -958,37 +1015,6 @@ impl ValidatorSchema {
         }
 
         Ok(())
-    }
-
-    /// Check that all entity types appearing inside a type are in the set of
-    /// declared entity types, adding any undeclared entity types to the
-    /// `undeclared_types` set.
-    fn check_undeclared_in_type(
-        ty: &Type,
-        all_defs: &AllDefs,
-        undeclared_types: &mut BTreeSet<EntityType>,
-    ) {
-        match ty {
-            Type::Entity(EntityKind::Entity(lub)) => {
-                for name in lub.iter() {
-                    if !all_defs.is_defined_as_entity(name.as_ref().as_ref()) {
-                        undeclared_types.insert(name.clone());
-                    }
-                }
-            }
-
-            Type::Record { attrs, .. } => {
-                for (_, attr_ty) in attrs.iter() {
-                    Self::check_undeclared_in_type(&attr_ty.attr_type, all_defs, undeclared_types);
-                }
-            }
-
-            Type::Set {
-                element_type: Some(element_type),
-            } => Self::check_undeclared_in_type(element_type, all_defs, undeclared_types),
-
-            _ => (),
-        }
     }
 
     /// Lookup the [`ValidatorActionId`] object in the schema with the given name.
@@ -1030,6 +1056,54 @@ impl ValidatorSchema {
     /// An iterator over the `ValidatorEntityType`s in the schema.
     pub fn entity_types(&self) -> impl Iterator<Item = &ValidatorEntityType> {
         self.entity_types.values()
+    }
+
+    /// Return the list of external entities
+    pub fn unresolved_declarations(&self) -> impl Iterator<Item = UnresolvedDeclaration<'_>> {
+        let entity_types = self
+            .entity_types
+            .values()
+            .filter(|ety| ety.is_external())
+            .map(UnresolvedDeclaration::EntityType);
+        let actions = self
+            .action_ids
+            .values()
+            .filter(|action| action.is_external())
+            .map(UnresolvedDeclaration::Action);
+        entity_types.chain(actions)
+    }
+
+    /// Is every entity type and action not `external` (RFC 116)?
+    pub fn is_complete(&self) -> bool {
+        self.unresolved_declarations().next().is_none()
+    }
+
+    /// Fail unless this schema is complete, naming every declaration that
+    /// makes it incomplete.
+    pub fn check_complete(&self) -> std::result::Result<(), IncompleteSchemaError> {
+        let (mut entity_types, mut actions): (Vec<_>, Vec<_>) = self
+            .unresolved_declarations()
+            .partition_map(|decl| match decl {
+                UnresolvedDeclaration::EntityType(ety) => itertools::Either::Left(ety),
+                UnresolvedDeclaration::Action(action) => itertools::Either::Right(action),
+            });
+        // The maps iterate in no particular order; sort so the message is stable.
+        entity_types.sort_unstable_by(|a, b| a.name().cmp(b.name()));
+        actions.sort_unstable_by(|a, b| a.name().cmp(b.name()));
+        // The location of the declaration that the message names first.
+        let loc = match (entity_types.first(), actions.first()) {
+            (Some(ety), _) => ety.loc.clone(),
+            (None, Some(action)) => action.loc().cloned(),
+            (None, None) => return Ok(()),
+        };
+        Err(IncompleteSchemaError {
+            entity_types: entity_types
+                .into_iter()
+                .map(|ety| ety.name().clone())
+                .collect(),
+            actions: actions.into_iter().map(|a| a.name().clone()).collect(),
+            loc,
+        })
     }
 
     /// Get all entity types `ety0` in the schema where an expression
@@ -1101,12 +1175,13 @@ impl ValidatorSchema {
     /// Get the `Type` of context expected for the given `action`.
     /// This always returns a closed record type.
     ///
-    /// Returns `None` if the action is not in the schema.
+    /// Returns `None` if the action is not in the schema, or if it was only
+    /// declared `external` (RFC 116) and so has no known context type.
     pub fn context_type(&self, action: &EntityUID) -> Option<&Type> {
         // INVARIANT: `ValidatorActionId::context_type` always returns a closed
         // record type
         self.get_action_id(action)
-            .map(ValidatorActionId::context_type)
+            .and_then(ValidatorActionId::context_type)
     }
 
     /// Invert the action hierarchy to get the ancestor relation expected for
@@ -1142,7 +1217,7 @@ impl ValidatorSchema {
     /// Returns an iterator over all leaf types reachable from entity attributes, tags, and
     /// action contexts. Leaf types are all types except `Set` and `Record`, which are
     /// traversed into automatically.
-    /// Note that a type is traversed multiple times if it is referenced multiple times; consumers
+    /// Note that a type may be traversed multiple times depending on how it is referenced elsewhere; consumers
     /// should use [`Itertools::unique`] when they care about not visiting a type multiple times.
     fn leaf_types(&self) -> TypeIterator<'_> {
         let mut stack: Vec<&Type> = Vec::new();
@@ -1155,16 +1230,29 @@ impl ValidatorSchema {
             }
         }
         for action in self.action_ids.values() {
-            stack.push(action.context());
+            // An external action has no context type to traverse.
+            if let Some(context) = action.context() {
+                stack.push(context);
+            }
         }
-        TypeIterator { stack }
+        TypeIterator::new(stack)
     }
 
-    /// Construct an `Entity` object for each action in the schema
+    /// Construct an `Entity` object for each action defined in the schema.
+    ///
+    /// An external action is skipped: it has no definition, so its entity is
+    /// not one this schema can hand out.
     pub fn action_entities(&self) -> std::result::Result<Entities, EntitiesError> {
         let extensions = Extensions::all_available();
         Entities::from_entities(
-            self.actions.values().map(|entity| entity.as_ref().clone()),
+            self.actions
+                .iter()
+                .filter(|(uid, _)| {
+                    self.action_ids
+                        .get(*uid)
+                        .is_some_and(|action| !action.is_external())
+                })
+                .map(|(_, entity)| entity.as_ref().clone()),
             None::<&crate::entities::NoEntitiesSchema>, // we don't want to tell `Entities::from_entities()` to add the schema's action entities, that would infinitely recurse
             TCComputation::AssumeAlreadyComputed,
             extensions,
@@ -1364,7 +1452,7 @@ fn cedar_fragment(
             ext_type.is_unqualified(),
             "expected extension type names to be unqualified"
         );
-        let ext_type = ext_type.basename().clone();
+        let ext_type = ext_type.basename();
         common_types.insert(
             ext_type.clone(),
             json_schema::Type::Type {
@@ -1414,24 +1502,25 @@ fn single_alias_in_empty_namespace(
 /// Get the names of all primitive types, as unqualified `UnreservedId`s,
 /// paired with the primitive [`json_schema::Type`]s they represent
 fn primitive_types<N>() -> impl Iterator<Item = (UnreservedId, json_schema::Type<N>)> {
-    #[expect(clippy::unwrap_used, reason = "these are valid `UnreservedId`s")]
+    // Constructed primitive type identifiers without parsing. Each is an ASCII
+    // string and not a reserved identifier.
     [
         (
-            UnreservedId::from_str("Bool").unwrap(),
+            UnreservedId(Id::new_unchecked_const("Bool")),
             json_schema::Type::Type {
                 ty: json_schema::TypeVariant::Boolean,
                 loc: None,
             },
         ),
         (
-            UnreservedId::from_str("Long").unwrap(),
+            UnreservedId(Id::new_unchecked_const("Long")),
             json_schema::Type::Type {
                 ty: json_schema::TypeVariant::Long,
                 loc: None,
             },
         ),
         (
-            UnreservedId::from_str("String").unwrap(),
+            UnreservedId(Id::new_unchecked_const("String")),
             json_schema::Type::Type {
                 ty: json_schema::TypeVariant::String,
                 loc: None,
@@ -2013,6 +2102,11 @@ pub(crate) mod test {
         match ValidatorSchema::from_json_value(src, Extensions::all_available()) {
             Err(SchemaError::TypeNotDefined(missing)) => {
                 assert_eq!(missing.undefined_types.len(), 3);
+                assert_eq!(missing.to_string(), "failed to resolve types: Er, Ev, What");
+                assert_eq!(
+                    miette::Diagnostic::help(&missing).unwrap().to_string(),
+                    "`Er` has not been declared as a common type"
+                );
             }
             x => {
                 panic!("Expected TypeNotDefined due to unknown types in commonTypes, found: {x:?}")
@@ -2079,7 +2173,7 @@ pub(crate) mod test {
             expect_err(
                 &src,
                 &miette::Report::new(e),
-                &ExpectedErrorMessageBuilder::error(r#"failed to resolve types: Grop, Usr, Phoot"#)
+                &ExpectedErrorMessageBuilder::error(r#"failed to resolve types: Grop, Phoot, Usr"#)
                     .help("`Grop` has not been declared as an entity type")
                     .exactly_one_underline("Grop")
                     .build());
@@ -2120,7 +2214,7 @@ pub(crate) mod test {
                 "view_photo": {
                     "appliesTo": {
                         "principalTypes": ["Foo::User", "Bar::User"],
-                        "resourceTypes": ["Photo", "Bar::Photo"],
+                        "resourceTypes": ["Photo", "Zoo::Photo"],
                     }
                 }
             }
@@ -2131,7 +2225,7 @@ pub(crate) mod test {
             expect_err(
                 &src,
                 &miette::Report::new(e),
-                &ExpectedErrorMessageBuilder::error(r#"failed to resolve types: Bar::User, Bar::Photo"#)
+                &ExpectedErrorMessageBuilder::error(r#"failed to resolve types: Bar::User, Zoo::Photo"#)
                     .help("`Bar::User` has not been declared as an entity type")
                     .exactly_one_underline("Bar::User")
                     .build());
@@ -2467,7 +2561,7 @@ pub(crate) mod test {
                 None,
                 None,
             )],
-            [ValidatorActionId::new(
+            [ValidatorActionId::new_defined(
                 action_uid,
                 [],
                 [],
@@ -2524,6 +2618,39 @@ pub(crate) mod test {
                 user_type,
                 [],
                 Attributes::with_attributes([("last_action".into(), attr_type)]),
+                OpenTag::ClosedAttributes,
+                None,
+                None,
+            )],
+            [],
+        );
+
+        assert_matches!(
+            schema.try_validate(),
+            Err(SchemaError::UndeclaredEntityTypes(_))
+        );
+    }
+
+    #[test]
+    fn try_validate_rejects_undeclared_entity_type_in_shared_record() {
+        let user = EntityType::from_normalized_str("User").unwrap();
+        let owner = EntityType::from_normalized_str("Owner").unwrap();
+
+        let shared = Arc::new(Type::record_with_required_attributes(
+            [(
+                "owner".into(),
+                Arc::new(Type::named_entity_reference(owner)),
+            )],
+            OpenTag::ClosedAttributes,
+        ));
+        let schema = ValidatorSchema::new(
+            [ValidatorEntityType::new_standard(
+                user,
+                [],
+                Attributes::with_required_attributes([
+                    ("a".into(), shared.clone()),
+                    ("b".into(), shared),
+                ]),
                 OpenTag::ClosedAttributes,
                 None,
                 None,
@@ -2921,15 +3048,11 @@ pub(crate) mod test {
             .get_action_id(&"Foo::Bar::Action::\"Baz\"".parse().unwrap())
             .unwrap();
         assert_eq!(
-            baz.applies_to
-                .applicable_principal_types()
-                .collect::<HashSet<_>>(),
+            baz.applies_to_principals().collect::<HashSet<_>>(),
             HashSet::from([&("Fiz::Buz".parse().unwrap())])
         );
         assert_eq!(
-            baz.applies_to
-                .applicable_resource_types()
-                .collect::<HashSet<_>>(),
+            baz.applies_to_resources().collect::<HashSet<_>>(),
             HashSet::from([&("Fiz::Baz".parse().unwrap())])
         );
     }

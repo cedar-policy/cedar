@@ -5,9 +5,25 @@ Changes to the Cedar language, which are likely to affect users of the CLI, are 
 
 ## Unreleased
 
+### Fixed
+
+- `run-tests` now loads entity files referenced by test cases when `--tests` is a bare file name such as `tests.json`, instead of failing with "failed to canonicalize test file directory" (#2697).
+
+## 4.15.0
+
+### Fixed
+
+- `evaluate` now adds the action entities from `--schema` to the store when `--entities` is not given, so `action in Action::"group"` follows the action hierarchy declared in the schema (#2680).
+
+## 4.14.1
+
 ### Added
 
 - `run-tests` command now supports loading entities from external JSON files. Test cases can reference entity files using a file path string instead of inline JSON, improving test readability for large entity sets and enabling entity reuse across multiple test cases.
+
+### Fixed
+
+- `translate-policy --direction json-to-cedar` now reports an error for JSON policies that cannot be represented in Cedar syntax, instead of printing a policy that fails to parse (#2116).
 
 ## 4.13.0
 

@@ -143,7 +143,7 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
 
   # See https://doc.rust-lang.org/cargo/guide/continuous-integration.html#verifying-rust-version
   msrv:
@@ -172,10 +172,8 @@ jobs:
       - name: update llvm (macOSarm64)
         if: ${{ matrix.os  == 'macos-latest' }}
         run: brew install llvm && echo "/opt/homebrew/opt/llvm/bin" >> $GITHUB_PATH
-      - name: install typescript
-        if: ${{ matrix.os  != 'ubuntu-latest' }}
-        run: npm install -g typescript
-      - name: install wasm-pack
-        run: cargo install wasm-pack
+      # Same pinned toolchain as the `publish-npm` job in publish_wasm.yml.
+      - name: set up pinned wasm toolchain
+        uses: ./.github/actions/setup-wasm-toolchain
       - name: build wasm and test build
         run: cd ./cedar-wasm && TEST_TS=1 ./build-wasm.sh

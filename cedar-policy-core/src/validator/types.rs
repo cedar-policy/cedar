@@ -27,7 +27,7 @@ pub use request_env::*;
 use itertools::Itertools;
 use smol_str::SmolStr;
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fmt::Display,
     sync::Arc,
 };
@@ -209,6 +209,15 @@ impl Type {
 
     /// Implements a subtype relation for the type structure.
     pub(crate) fn is_subtype(ty0: &Type, ty1: &Type, mode: ValidationMode) -> bool {
+        Type::is_subtype_memo(ty0, ty1, mode, &mut MemoSubtyping::default())
+    }
+
+    fn is_subtype_memo<'a>(
+        ty0: &'a Type,
+        ty1: &'a Type,
+        mode: ValidationMode,
+        memo: &mut MemoSubtyping<'a>,
+    ) -> bool {
         match (ty0, ty1) {
             // Never is a subtype of every type.
             (Type::Never, _) => true,
@@ -228,7 +237,7 @@ impl Type {
                     element_type: e_ty1,
                 },
             ) => match (e_ty0, e_ty1) {
-                (Some(e_ty0), Some(e_ty1)) => Type::is_subtype(e_ty0, e_ty1, mode),
+                (Some(e_ty0), Some(e_ty1)) => Type::is_subtype_memo(e_ty0, e_ty1, mode, memo),
                 (Some(_), None) => true,
                 (None, Some(_)) => false,
                 (None, None) => true,
@@ -256,8 +265,8 @@ impl Type {
                 // depth subtyping only. We apply this same restriction in
                 // strict mode, i.e., strict mode applies depth subtyping but
                 // not width subtyping.
-                    && ((open1.is_open() && !mode.is_strict() && attrs0.is_subtype( attrs1, mode))
-                        || attrs0.is_subtype_depth_only( attrs1, mode))
+                    && ((open1.is_open() && !mode.is_strict() && attrs0.is_subtype_memo( attrs1, mode, memo))
+                        || attrs0.is_subtype_depth_only( attrs1, mode, memo))
             }
 
             (Type::Entity(e0), Type::Entity(e1)) => EntityKind::is_subtype(e0, e1, mode),
@@ -267,7 +276,16 @@ impl Type {
             (Type::ExtensionType { .. }, Type::ExtensionType { .. }) => ty0 == ty1,
 
             // If none of the above apply, then ty0 is not a subtype of ty1.
-            _ => false,
+            (
+                Type::Long
+                | Type::String
+                | Type::Bool(..)
+                | Type::Entity(..)
+                | Type::Set { .. }
+                | Type::Record { .. }
+                | Type::ExtensionType { .. },
+                _,
+            ) => false,
         }
     }
 
@@ -278,9 +296,18 @@ impl Type {
         ty1: &Type,
         mode: ValidationMode,
     ) -> Result<Type, LubHelp> {
+        Type::least_upper_bound_memo(ty0, ty1, mode, &mut MemoSubtyping::default())
+    }
+
+    fn least_upper_bound_memo<'a>(
+        ty0: &'a Type,
+        ty1: &'a Type,
+        mode: ValidationMode,
+        memo: &mut MemoSubtyping<'a>,
+    ) -> Result<Type, LubHelp> {
         match (ty0, ty1) {
-            _ if Type::is_subtype(ty0, ty1, mode) => Ok(ty1.clone()),
-            _ if Type::is_subtype(ty1, ty0, mode) => Ok(ty0.clone()),
+            _ if Type::is_subtype_memo(ty0, ty1, mode, memo) => Ok(ty1.clone()),
+            _ if Type::is_subtype_memo(ty1, ty0, mode, memo) => Ok(ty0.clone()),
 
             (Type::Bool(_), Type::Bool(_)) => Ok(Type::primitive_boolean()),
 
@@ -304,7 +331,9 @@ impl Type {
                 Type::Set {
                     element_type: Some(te1),
                 },
-            ) => Ok(Type::set(Type::least_upper_bound(te0, te1, mode)?.into())),
+            ) => Ok(Type::set(
+                Type::least_upper_bound_memo(te0, te1, mode, memo)?.into(),
+            )),
 
             (
                 Type::Record {
@@ -316,7 +345,7 @@ impl Type {
                     open_attributes: open1,
                 },
             ) => {
-                let attrs = Attributes::least_upper_bound(attrs0, attrs1, mode)?;
+                let attrs = Attributes::least_upper_bound(attrs0, attrs1, mode, memo)?;
 
                 // Even though this function will never be called when the
                 // records are in a subtype relation, it is still possible that
@@ -530,12 +559,20 @@ impl Type {
     /// Meaning, is there at least some value that could have this `SchemaType` and
     /// this validator type simultaneously.
     pub(crate) fn is_consistent_with(&self, core_type: &CoreSchemaType) -> bool {
+        self.is_consistent_with_memo(core_type, &mut HashMap::new())
+    }
+
+    fn is_consistent_with_memo<'a>(
+        &'a self,
+        core_type: &'a CoreSchemaType,
+        memo: &mut HashMap<(RecordId<'a>, OpenTag, CoreRecordId<'a>, bool), bool>,
+    ) -> bool {
         match core_type {
             CoreSchemaType::Bool => matches!(self, Type::Bool(_)),
             CoreSchemaType::Long => matches!(self, Type::Long),
             CoreSchemaType::String => matches!(self, Type::String),
             CoreSchemaType::Set { element_ty } => {
-                matches!(self, Type::Set { element_type: Some(element_type) } if element_type.is_consistent_with(element_ty))
+                matches!(self, Type::Set { element_type: Some(element_type) } if element_type.is_consistent_with_memo(element_ty, memo))
             }
             CoreSchemaType::EmptySet => {
                 // for any given validator Set type, there is some value (namely, the empty set)
@@ -550,7 +587,11 @@ impl Type {
                     attrs: self_attrs,
                     open_attributes: self_open,
                 } => {
-                    core_attrs.iter().all(|(k, core_attr_ty)| {
+                    let key = (self_attrs.id(), *self_open, ByRef(core_attrs), *core_open);
+                    if let Some(result) = memo.get(&key) {
+                        return *result;
+                    }
+                    let result = core_attrs.iter().all(|(k, core_attr_ty)| {
                         match self_attrs.get_attr(k) {
                             Some(self_attr_ty) => {
                                 // both have the attribute, doesn't matter
@@ -558,7 +599,7 @@ impl Type {
                                 // optional
                                 self_attr_ty
                                     .attr_type
-                                    .is_consistent_with(core_attr_ty.schema_type())
+                                    .is_consistent_with_memo(core_attr_ty.schema_type(), memo)
                             }
                             None => {
                                 // core_attrs has the attribute, self_attrs does not.
@@ -575,7 +616,7 @@ impl Type {
                                 // optional
                                 self_attr_ty
                                     .attr_type
-                                    .is_consistent_with(core_attr_ty.schema_type())
+                                    .is_consistent_with_memo(core_attr_ty.schema_type(), memo)
                             }
                             None => {
                                 // self_attrs has the attribute, core_attrs does not.
@@ -584,7 +625,9 @@ impl Type {
                                 !self_attr_ty.is_required || *core_open
                             }
                         }
-                    })
+                    });
+                    memo.insert(key, result);
+                    result
                 }
                 _ => false,
             },
@@ -806,6 +849,24 @@ impl Display for Type {
 impl TryFrom<Type> for CoreSchemaType {
     type Error = String;
     fn try_from(ty: Type) -> Result<CoreSchemaType, String> {
+        ty.to_core_schema_type()
+    }
+}
+
+impl Type {
+    /// Convert to a [`CoreSchemaType`] with the same sharing.
+    ///
+    /// # Errors
+    ///
+    /// If `self` contains `Never`, `AnyEntity`, or a LUB of several entity types.
+    pub(crate) fn to_core_schema_type(&self) -> Result<CoreSchemaType, String> {
+        Type::to_core_schema_type_memo(self, &mut HashMap::new())
+    }
+
+    fn to_core_schema_type_memo<'a>(
+        ty: &'a Type,
+        memo: &mut HashMap<(RecordId<'a>, OpenTag), Arc<CoreSchemaType>>,
+    ) -> Result<CoreSchemaType, String> {
         match ty {
             Type::Never => Err("'Never' type is not representable in core::SchemaType".into()),
             Type::Bool(_) => Ok(CoreSchemaType::Bool),
@@ -814,7 +875,11 @@ impl TryFrom<Type> for CoreSchemaType {
             Type::Set {
                 element_type: Some(element_type),
             } => Ok(CoreSchemaType::Set {
-                element_ty: Box::new(CoreSchemaType::try_from(element_type.as_ref().clone())?),
+                // Cloning a record copies its map of `Arc`s, not its expansion.
+                element_ty: Box::new(Arc::unwrap_or_clone(Type::to_core_schema_type_shared(
+                    element_type,
+                    memo,
+                )?)),
             }),
             Type::Set { element_type: None } => Ok(CoreSchemaType::EmptySet),
             Type::Entity(kind @ EntityKind::AnyEntity) => Err(format!(
@@ -828,12 +893,12 @@ impl TryFrom<Type> for CoreSchemaType {
                     attrs
                         .iter()
                         .map(|(k, v)| {
-                            let schema_type = v.attr_type.as_ref().clone().try_into()?;
+                            let schema_type = Type::to_core_schema_type_shared(&v.attr_type, memo)?;
                             Ok((
                                 k.clone(),
-                                match v.is_required {
-                                    true => CoreAttributeType::required(schema_type),
-                                    false => CoreAttributeType::optional(schema_type),
+                                CoreAttributeType {
+                                    attr_type: schema_type,
+                                    required: v.is_required,
                                 },
                             ))
                         })
@@ -841,13 +906,34 @@ impl TryFrom<Type> for CoreSchemaType {
                 },
                 open_attrs: open_attributes.is_open(),
             }),
-            Type::Entity(EntityKind::Entity(lub)) => match lub.into_single_entity() {
-                Some(name) => Ok(CoreSchemaType::Entity { ty: name }),
+            Type::Entity(EntityKind::Entity(lub)) => match lub.get_single_entity() {
+                Some(name) => Ok(CoreSchemaType::Entity { ty: name.clone() }),
                 None => Err(
                     "non-singleton LUB type is not representable in core::SchemaType".to_string(),
                 ),
             },
-            Type::ExtensionType { name } => Ok(CoreSchemaType::Extension { name }),
+            Type::ExtensionType { name } => Ok(CoreSchemaType::Extension { name: name.clone() }),
+        }
+    }
+
+    fn to_core_schema_type_shared<'a>(
+        ty: &'a Type,
+        memo: &mut HashMap<(RecordId<'a>, OpenTag), Arc<CoreSchemaType>>,
+    ) -> Result<Arc<CoreSchemaType>, String> {
+        match ty {
+            Type::Record {
+                attrs,
+                open_attributes,
+            } => {
+                let key = (attrs.id(), *open_attributes);
+                if let Some(converted) = memo.get(&key) {
+                    return Ok(Arc::clone(converted));
+                }
+                let converted = Arc::new(Type::to_core_schema_type_memo(ty, memo)?);
+                memo.insert(key, Arc::clone(&converted));
+                Ok(converted)
+            }
+            _ => Type::to_core_schema_type_memo(ty, memo).map(Arc::new),
         }
     }
 }
@@ -996,7 +1082,7 @@ impl EntityLUB {
 
 /// Represents the attributes of a record or entity type. Each attribute has an
 /// identifier, a flag indicating weather it is required, and a type.
-#[derive(Hash, Ord, PartialOrd, Eq, PartialEq, Debug, Clone, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Attributes {
     /// Attributes map
     attrs: Arc<BTreeMap<SmolStr, AttributeType>>,
@@ -1038,58 +1124,98 @@ impl Attributes {
         self.attrs.get(attr)
     }
 
-    pub(crate) fn is_subtype(&self, other: &Attributes, mode: ValidationMode) -> bool {
+    /// Identifies this attribute map by address, so only clones sharing the
+    /// same `Arc` have equal ids.
+    pub fn id(&self) -> RecordId<'_> {
+        RecordId(ByRef(self.attrs.as_ref()))
+    }
+
+    fn is_subtype_memo<'a>(
+        &'a self,
+        other: &'a Attributes,
+        mode: ValidationMode,
+        memo: &mut MemoSubtyping<'a>,
+    ) -> bool {
+        // Subtyping is reflexive.
+        if Arc::ptr_eq(&self.attrs, &other.attrs) {
+            return true;
+        }
+        let key = (self.id(), other.id());
+        if let Some(result) = memo.subtype.get(&key) {
+            return *result;
+        }
         // For a one record type to subtype another, all the attributes of the
         // second must be present in the first, and each attribute types must
         // subtype the corresponding attribute type. If an attribute in the
         // first is not required (optional), then that attribute must also be
         // optional in the second.
-        other.attrs.iter().all(|(k, other_ty)| {
+        let result = other.attrs.iter().all(|(k, other_ty)| {
             self.attrs
                 .get(k)
-                .map(|self_ty| AttributeType::is_subtype(self_ty, other_ty, mode))
+                .map(|self_ty| AttributeType::is_subtype(self_ty, other_ty, mode, memo))
                 .unwrap_or(false)
-        })
+        });
+        memo.subtype.insert(key, result);
+        result
     }
 
     // Determine if the attributes subtype while only allowing for depth
     // subtyping. This forbids width subtyping, so there may not be attributes
     // present in the subtype that do not exist in the super type.
-    pub(crate) fn is_subtype_depth_only(&self, other: &Attributes, mode: ValidationMode) -> bool {
-        other.attrs.len() == self.attrs.len() && self.is_subtype(other, mode)
-    }
-
-    pub(crate) fn least_upper_bound(
-        attrs0: &Attributes,
-        attrs1: &Attributes,
+    fn is_subtype_depth_only<'a>(
+        &'a self,
+        other: &'a Attributes,
         mode: ValidationMode,
-    ) -> Result<Attributes, LubHelp> {
-        if mode.is_strict() {
-            Self::strict_least_upper_bound(attrs0, attrs1)
-        } else {
-            Ok(Self::permissive_least_upper_bound(attrs0, attrs1))
-        }
+        memo: &mut MemoSubtyping<'a>,
+    ) -> bool {
+        other.attrs.len() == self.attrs.len() && self.is_subtype_memo(other, mode, memo)
     }
 
-    fn attributes_lub_iter<'a>(
+    fn least_upper_bound<'a>(
         attrs0: &'a Attributes,
         attrs1: &'a Attributes,
         mode: ValidationMode,
-    ) -> impl Iterator<Item = Result<(&'a SmolStr, AttributeType), LubHelp>> + 'a {
+        memo: &mut MemoSubtyping<'a>,
+    ) -> Result<Attributes, LubHelp> {
+        let key = (attrs0.id(), attrs1.id());
+        if let Some(result) = memo.lub.get(&key) {
+            return result.clone();
+        }
+        let result = if mode.is_strict() {
+            Self::strict_least_upper_bound(attrs0, attrs1, memo)
+        } else {
+            Ok(Self::permissive_least_upper_bound_memo(
+                attrs0, attrs1, memo,
+            ))
+        };
+        memo.lub.insert(key, result.clone());
+        result
+    }
+
+    fn attributes_lub_iter<'a, 'm>(
+        attrs0: &'a Attributes,
+        attrs1: &'a Attributes,
+        mode: ValidationMode,
+        memo: &'m mut MemoSubtyping<'a>,
+    ) -> impl Iterator<Item = Result<(&'a SmolStr, AttributeType), LubHelp>> + 'm {
         attrs0.attrs.iter().map(move |(attr, ty0)| {
             let ty1 = attrs1.attrs.get(attr).ok_or(LubHelp::RecordWidth)?;
-            Ok((attr, AttributeType::least_upper_bound(ty0, ty1, mode)?))
+            Ok((
+                attr,
+                AttributeType::least_upper_bound(ty0, ty1, mode, memo)?,
+            ))
         })
     }
 
-    pub(crate) fn strict_least_upper_bound(
-        attrs0: &Attributes,
-        attrs1: &Attributes,
+    fn strict_least_upper_bound<'a>(
+        attrs0: &'a Attributes,
+        attrs1: &'a Attributes,
+        memo: &mut MemoSubtyping<'a>,
     ) -> Result<Attributes, LubHelp> {
         if attrs0.attrs.len() != attrs1.attrs.len() {
             return Err(LubHelp::RecordWidth);
         }
-        Self::attributes_lub_iter(attrs0, attrs1, ValidationMode::Strict)
+        Self::attributes_lub_iter(attrs0, attrs1, ValidationMode::Strict, memo)
             .map(|r| r.map(|(k, v)| (k.clone(), v)))
             .collect::<Result<Vec<_>, _>>()
             .map(Attributes::with_attributes)
@@ -1099,10 +1225,50 @@ impl Attributes {
         attrs0: &Attributes,
         attrs1: &Attributes,
     ) -> Attributes {
+        Self::permissive_least_upper_bound_memo(attrs0, attrs1, &mut MemoSubtyping::default())
+    }
+
+    fn permissive_least_upper_bound_memo<'a>(
+        attrs0: &'a Attributes,
+        attrs1: &'a Attributes,
+        memo: &mut MemoSubtyping<'a>,
+    ) -> Attributes {
         Attributes::with_attributes(
-            Self::attributes_lub_iter(attrs0, attrs1, ValidationMode::Permissive)
+            Self::attributes_lub_iter(attrs0, attrs1, ValidationMode::Permissive, memo)
                 .flat_map(|r| r.map(|(k, v)| (k.clone(), v))),
         )
+    }
+}
+
+impl PartialEq for Attributes {
+    fn eq(&self, other: &Self) -> bool {
+        MemoComparator::default().attrs_eq(self, other)
+    }
+}
+
+impl Eq for Attributes {}
+
+impl PartialOrd for Attributes {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Attributes {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        MemoComparator::default().attrs_cmp(self, other)
+    }
+}
+
+// Ignores the attribute types, so hashing is O(width) and not the size of the
+// expansion. This is consistent with `Eq`.
+impl std::hash::Hash for Attributes {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.attrs.len().hash(state);
+        for (name, attr) in self.attrs.iter() {
+            name.hash(state);
+            attr.is_required.hash(state);
+        }
     }
 }
 
@@ -1318,12 +1484,13 @@ impl AttributeType {
     }
 
     /// Get the least upper bound of two [`AttributeType`]s
-    fn least_upper_bound(
-        ty0: &AttributeType,
-        ty1: &AttributeType,
+    fn least_upper_bound<'a>(
+        ty0: &'a AttributeType,
+        ty1: &'a AttributeType,
         mode: ValidationMode,
+        memo: &mut MemoSubtyping<'a>,
     ) -> Result<AttributeType, LubHelp> {
-        Type::least_upper_bound(&ty0.attr_type, &ty1.attr_type, mode).and_then(|lub| {
+        Type::least_upper_bound_memo(&ty0.attr_type, &ty1.attr_type, mode, memo).and_then(|lub| {
             let is_lub_required = ty0.is_required() && ty1.is_required();
             if mode.is_strict() && ty0.is_required() != ty1.is_required() {
                 Err(LubHelp::AttributeQualifier)
@@ -1334,20 +1501,311 @@ impl AttributeType {
     }
 
     /// Is `ty0` a subtype of `ty1`?
-    fn is_subtype(ty0: &AttributeType, ty1: &AttributeType, mode: ValidationMode) -> bool {
+    fn is_subtype<'a>(
+        ty0: &'a AttributeType,
+        ty1: &'a AttributeType,
+        mode: ValidationMode,
+        memo: &mut MemoSubtyping<'a>,
+    ) -> bool {
         let qualifier_subtype = if mode.is_strict() {
             ty0.is_required() == ty1.is_required()
         } else {
             ty0.is_required() || !ty1.is_required()
         };
-        qualifier_subtype && Type::is_subtype(&ty0.attr_type, &ty1.attr_type, mode)
+        qualifier_subtype && Type::is_subtype_memo(&ty0.attr_type, &ty1.attr_type, mode, memo)
+    }
+}
+
+/// The address of a record's attribute map. It borrows the map, so the address
+/// can't be reused while the `RecordId` exists, which makes it a sound memo key.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RecordId<'a>(ByRef<'a, BTreeMap<SmolStr, AttributeType>>);
+
+type CoreRecordId<'a> = ByRef<'a, BTreeMap<SmolStr, CoreAttributeType>>;
+
+impl std::fmt::Debug for RecordId<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "RecordId({:p})", self.0 .0)
+    }
+}
+
+/// The record types reachable from two or more places in a schema, compared by
+/// address.
+/// Structurally equal records in different `Arc`s are not shared.
+/// Entity attribute maps and action context are roots, so the entity/context
+/// "record" type is not counted, only records nested in them.
+#[derive(Debug, Default)]
+pub struct SharedRecords<'a> {
+    in_degree: HashMap<RecordId<'a>, usize>,
+}
+
+impl<'a> SharedRecords<'a> {
+    /// Count the references to each record type in `schema`.
+    pub fn of_schema(schema: &'a ValidatorSchema) -> Self {
+        let mut vis = HashSet::<RecordId<'a>>::new();
+        let mut shared = Self::default();
+        for ety in schema.entity_types() {
+            shared.add_children(&mut vis, ety.attributes());
+            if let Some(tags) = ety.tag_type() {
+                shared.add_type(&mut vis, tags);
+            }
+        }
+        for action in schema.action_ids() {
+            if let Some(Type::Record { attrs, .. }) = action.context() {
+                shared.add_children(&mut vis, attrs);
+            }
+        }
+        shared
+    }
+
+    /// Whether `attrs` is referenced from two or more places.
+    pub fn is_shared(&self, attrs: &'a Attributes) -> bool {
+        self.in_degree.get(&attrs.id()).is_some_and(|x| *x >= 2)
+    }
+
+    fn add_children(&mut self, vis: &mut HashSet<RecordId<'a>>, attrs: &'a Attributes) {
+        for (_, attr) in attrs.iter() {
+            self.add_type(vis, &attr.attr_type);
+        }
+    }
+
+    fn add_record(&mut self, vis: &mut HashSet<RecordId<'a>>, attrs: &'a Attributes) {
+        *self.in_degree.entry(attrs.id()).or_default() += 1;
+        if vis.insert(attrs.id()) {
+            self.add_children(vis, attrs);
+        }
+    }
+
+    fn add_type(&mut self, vis: &mut HashSet<RecordId<'a>>, ty: &'a Type) {
+        // Records are the only nodes with more than one child, so they are the
+        // only nodes that need to be memoized.
+        match ty {
+            Type::Record { attrs, .. } => self.add_record(vis, attrs),
+            Type::Set {
+                element_type: Some(element_type),
+            } => self.add_type(vis, element_type),
+            _ => {}
+        }
+    }
+}
+
+/// Tables for subtyping and least upper bounds.
+///
+/// Each pair of records is visited once for a given table, and the lub or subtype information
+/// is recorded. The keys don't include the mode, so a table is only valid for one mode.
+#[derive(Default)]
+struct MemoSubtyping<'a> {
+    subtype: HashMap<(RecordId<'a>, RecordId<'a>), bool>,
+    lub: HashMap<(RecordId<'a>, RecordId<'a>), Result<Attributes, LubHelp>>,
+}
+
+/// Tables for equality and ordering.
+#[derive(Default)]
+struct MemoComparator<'a> {
+    eq: HashMap<(RecordId<'a>, RecordId<'a>), bool>,
+    cmp: HashMap<(RecordId<'a>, RecordId<'a>), std::cmp::Ordering>,
+}
+
+impl<'a> MemoComparator<'a> {
+    fn type_eq(&mut self, ty0: &'a Type, ty1: &'a Type) -> bool {
+        match (ty0, ty1) {
+            (Type::Never, Type::Never)
+            | (Type::Long, Type::Long)
+            | (Type::String, Type::String) => true,
+            (Type::Bool(b0), Type::Bool(b1)) => b0 == b1,
+            (Type::Entity(k0), Type::Entity(k1)) => k0 == k1,
+            (Type::Set { element_type: e0 }, Type::Set { element_type: e1 }) => match (e0, e1) {
+                (Some(e0), Some(e1)) => Arc::ptr_eq(e0, e1) || self.type_eq(e0, e1),
+                (None, None) => true,
+                (Some(_), None) | (None, Some(_)) => false,
+            },
+            (
+                Type::Record {
+                    attrs: attrs0,
+                    open_attributes: open0,
+                },
+                Type::Record {
+                    attrs: attrs1,
+                    open_attributes: open1,
+                },
+            ) => open0 == open1 && self.attrs_eq(attrs0, attrs1),
+            (Type::ExtensionType { name: n0 }, Type::ExtensionType { name: n1 }) => n0 == n1,
+            (
+                Type::Never
+                | Type::Long
+                | Type::String
+                | Type::Bool(..)
+                | Type::Entity(..)
+                | Type::Set { .. }
+                | Type::Record { .. }
+                | Type::ExtensionType { .. },
+                _,
+            ) => false,
+        }
+    }
+
+    fn attrs_eq(&mut self, attrs0: &'a Attributes, attrs1: &'a Attributes) -> bool {
+        if Arc::ptr_eq(&attrs0.attrs, &attrs1.attrs) {
+            return true;
+        }
+        let key = (attrs0.id(), attrs1.id());
+        if let Some(result) = self.eq.get(&key) {
+            return *result;
+        }
+        let result = attrs0.attrs.len() == attrs1.attrs.len()
+            && attrs0
+                .attrs
+                .iter()
+                .zip(attrs1.attrs.iter())
+                .all(|((k0, ty0), (k1, ty1))| {
+                    // `AttributeType` equality ignores the source location.
+                    k0 == k1
+                        && ty0.is_required == ty1.is_required
+                        && (Arc::ptr_eq(&ty0.attr_type, &ty1.attr_type)
+                            || self.type_eq(&ty0.attr_type, &ty1.attr_type))
+                });
+        self.eq.insert(key, result);
+        result
+    }
+
+    fn type_cmp(&mut self, ty0: &'a Type, ty1: &'a Type) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        match (ty0, ty1) {
+            (Type::Bool(b0), Type::Bool(b1)) => b0.cmp(b1),
+            (Type::Entity(k0), Type::Entity(k1)) => k0.cmp(k1),
+            (Type::Set { element_type: e0 }, Type::Set { element_type: e1 }) => match (e0, e1) {
+                (Some(e0), Some(e1)) => {
+                    if Arc::ptr_eq(e0, e1) {
+                        Ordering::Equal
+                    } else {
+                        self.type_cmp(e0, e1)
+                    }
+                }
+                (None, None) => Ordering::Equal,
+                (None, Some(_)) => Ordering::Less,
+                (Some(_), None) => Ordering::Greater,
+            },
+            (
+                Type::Record {
+                    attrs: attrs0,
+                    open_attributes: open0,
+                },
+                Type::Record {
+                    attrs: attrs1,
+                    open_attributes: open1,
+                },
+            ) => self
+                .attrs_cmp(attrs0, attrs1)
+                .then_with(|| open0.cmp(open1)),
+            (Type::ExtensionType { name: n0 }, Type::ExtensionType { name: n1 }) => n0.cmp(n1),
+            // Different constructors, or the same constructor without fields.
+            _ => ty0.cmp(ty1),
+        }
+    }
+
+    /// Lexicographic order on the `(name, attribute type)` entries, as for a
+    /// `BTreeMap`.
+    fn attrs_cmp(&mut self, attrs0: &'a Attributes, attrs1: &'a Attributes) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        if Arc::ptr_eq(&attrs0.attrs, &attrs1.attrs) {
+            return Ordering::Equal;
+        }
+        let key = (attrs0.id(), attrs1.id());
+        if let Some(result) = self.cmp.get(&key) {
+            return *result;
+        }
+        let mut result = Ordering::Equal;
+        let mut entries0 = attrs0.attrs.iter();
+        let mut entries1 = attrs1.attrs.iter();
+        loop {
+            match (entries0.next(), entries1.next()) {
+                (None, None) => break,
+                (None, Some(_)) => {
+                    result = Ordering::Less;
+                    break;
+                }
+                (Some(_), None) => {
+                    result = Ordering::Greater;
+                    break;
+                }
+                (Some((k0, ty0)), Some((k1, ty1))) => {
+                    // The order of the fields of `AttributeType`, as in its
+                    // derived `Ord`.
+                    let entry = k0
+                        .cmp(k1)
+                        .then_with(|| {
+                            if Arc::ptr_eq(&ty0.attr_type, &ty1.attr_type) {
+                                Ordering::Equal
+                            } else {
+                                self.type_cmp(&ty0.attr_type, &ty1.attr_type)
+                            }
+                        })
+                        .then_with(|| ty0.is_required.cmp(&ty1.is_required));
+                    #[cfg(feature = "extended-schema")]
+                    let entry = entry.then_with(|| ty0.loc.cmp(&ty1.loc));
+                    if entry != Ordering::Equal {
+                        result = entry;
+                        break;
+                    }
+                }
+            }
+        }
+        self.cmp.insert(key, result);
+        result
     }
 }
 
 /// Stack-based iterator that traverses [`Type`]s, yielding only leaf types
 /// (i.e., everything except `Set` and `Record`, which are recursed into).
+///
+/// Note: the inclusion of duplicate types in this iterator is not entirely
+/// predictable. The iterator does not generally remove duplicates, but it does
+/// use pointer equality to avoid visiting shared records multiple times. This
+/// applies to types parsed from a schema where they reference the same common
+/// type, but it could also apply any time two `Type`s happen to alias due to a
+/// clone elsewhere in the code.
 pub(crate) struct TypeIterator<'a> {
-    pub(crate) stack: Vec<&'a Type>,
+    stack: Vec<&'a Type>,
+    /// The attribute maps of the record types already traversed, compared with
+    /// pointer equality.
+    seen_records: HashSet<ByRef<'a, BTreeMap<SmolStr, AttributeType>>>,
+}
+
+/// A reference compared and hashed by address rather than by value. Holding
+/// the reference keeps the referent alive, so its address can't be reused by
+/// another value while this exists.
+struct ByRef<'a, T>(&'a T);
+
+// Not derived: the derive would require `T: Clone`.
+impl<T> Clone for ByRef<'_, T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for ByRef<'_, T> {}
+
+impl<'a, T> Eq for ByRef<'a, T> {}
+
+impl<'a, T> PartialEq for ByRef<'a, T> {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self.0, other.0)
+    }
+}
+
+impl<'a, T> std::hash::Hash for ByRef<'a, T> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::ptr::hash(self.0, state);
+    }
+}
+
+impl<'a> TypeIterator<'a> {
+    pub(crate) fn new(roots: Vec<&'a Type>) -> Self {
+        Self {
+            stack: roots,
+            seen_records: HashSet::new(),
+        }
+    }
 }
 
 impl<'a> Iterator for TypeIterator<'a> {
@@ -1361,8 +1819,10 @@ impl<'a> Iterator for TypeIterator<'a> {
                     element_type: Some(el),
                 } => self.stack.push(el),
                 Type::Record { attrs, .. } => {
-                    for (_, attr) in attrs.iter() {
-                        self.stack.push(&attr.attr_type);
+                    if self.seen_records.insert(ByRef(Arc::as_ref(&attrs.attrs))) {
+                        for (_, attr) in attrs.iter() {
+                            self.stack.push(&attr.attr_type);
+                        }
                     }
                 }
                 _ => return Some(ty),
@@ -2515,5 +2975,83 @@ mod test {
     #[cfg(feature = "extended-schema")]
     fn test_matches_name() {
         assert!(Type::is_primitive("Long"))
+    }
+}
+
+#[cfg(test)]
+mod sharing_tests {
+    use super::*;
+    use cool_asserts::assert_matches;
+
+    /// `T0 = {a: leaf}` and `Ti = {a: T(i-1), b: T(i-1)}`, with sharing.
+    fn shared_chain(n: usize, leaf: Type) -> Type {
+        let mut ty = Type::record_with_required_attributes(
+            [("a".into(), Arc::new(leaf))],
+            OpenTag::ClosedAttributes,
+        );
+        for _ in 0..n {
+            let child = Arc::new(ty);
+            ty = Type::record_with_required_attributes(
+                [("a".into(), Arc::clone(&child)), ("b".into(), child)],
+                OpenTag::ClosedAttributes,
+            );
+        }
+        ty
+    }
+
+    fn hash_of(ty: &Type) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        ty.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    #[test]
+    fn deep_sharing_is_polynomial() {
+        let n = 60;
+        let t = shared_chain(n, Type::primitive_long());
+        // `u` shares no records with `t`.
+        let u = shared_chain(n, Type::primitive_long());
+        let w = shared_chain(n, Type::primitive_string());
+
+        assert_eq!(t, u);
+        assert_ne!(t, w);
+        assert_eq!(t.cmp(&u), std::cmp::Ordering::Equal);
+        assert_ne!(t.cmp(&w), std::cmp::Ordering::Equal);
+        assert_eq!(hash_of(&t), hash_of(&u));
+        for mode in [ValidationMode::Strict, ValidationMode::Permissive] {
+            assert!(Type::is_subtype(&t, &u, mode));
+            assert!(!Type::is_subtype(&t, &w, mode));
+            assert_eq!(Type::least_upper_bound(&t, &u, mode), Ok(u.clone()));
+        }
+        assert_matches!(
+            Type::least_upper_bound(&t, &w, ValidationMode::Strict),
+            Err(_)
+        );
+        // The permissive lub drops the leaves and is shared like `t` and `w`.
+        let lub = Type::least_upper_bound(&t, &w, ValidationMode::Permissive).unwrap();
+        let mut nodes = HashSet::new();
+        let mut stack = vec![&lub];
+        while let Some(ty) = stack.pop() {
+            if let Type::Record { attrs, .. } = ty {
+                if nodes.insert(attrs.id()) {
+                    stack.extend(attrs.iter().map(|(_, a)| a.attr_type.as_ref()));
+                }
+            }
+        }
+        assert_eq!(nodes.len(), n + 1);
+
+        let core = t.to_core_schema_type().unwrap();
+        assert!(t.is_consistent_with(&core));
+        let mut core_nodes = HashSet::new();
+        let mut stack = vec![&core];
+        while let Some(ty) = stack.pop() {
+            if let CoreSchemaType::Record { attrs, .. } = ty {
+                if core_nodes.insert(std::ptr::from_ref(attrs)) {
+                    stack.extend(attrs.values().map(|a| a.schema_type()));
+                }
+            }
+        }
+        assert_eq!(core_nodes.len(), n + 1);
     }
 }

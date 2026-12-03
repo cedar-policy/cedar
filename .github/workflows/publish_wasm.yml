@@ -52,7 +52,7 @@ jobs:
                   sparse-checkout: .github/scripts
                   path: __main
             - name: Set up Python
-              uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+              uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
               with:
                   python-version: ">=3.11" # needs tomllib, in stdlib from 3.11
             - name: Validate workspace version
@@ -67,9 +67,9 @@ jobs:
             npm_tag: ${{ steps.compute_npm_tag.outputs.npm_tag }}
         steps:
             - name: Set up Node.js
-              uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+              uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
               with:
-                  node-version: "latest"
+                  node-version: "26" # Node 26 LTS, bundles npm 11
                   registry-url: "https://registry.npmjs.org"
             # Compute the name of the release branch associated with the specified tag.
             - name: Compute release branch.
@@ -134,17 +134,8 @@ jobs:
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
                   ref: refs/tags/${{ inputs.tag }}
-            - name: Configure rust toolchain
-              run: rustup update stable && rustup default stable
-            - name: Set up Node.js
-              uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-              with:
-                  node-version: "latest"
-                  registry-url: "https://registry.npmjs.org"
-            - name: Install typescript
-              run: npm install --global typescript
-            - name: Install wasm-pack
-              run: cargo install wasm-pack --locked
+            - name: Set up pinned wasm toolchain
+              uses: ./.github/actions/setup-wasm-toolchain
             - name: Build and test cedar-wasm
               working-directory: ./cedar-wasm
               run: TEST_TS=1 ./build-wasm.sh
@@ -153,6 +144,15 @@ jobs:
               run: test "v$(jq --raw-output .version ./cedar-wasm/pkg/package.json)" = "$TAG_NAME"
               env:
                   TAG_NAME: ${{ inputs.tag }}
+            - name: Check package contents
+              run: |
+                  set -o pipefail
+                  missing=$(npm pack --dry-run --json | jq -r --slurpfile pkg package.json '$pkg[0].files - [.[].files[].path] | .[]')
+                  if [ -n "$missing" ]; then
+                      echo "Files missing from package:" $missing
+                      exit 1
+                  fi
+              working-directory: ./cedar-wasm/pkg/
             - name: Publish to NPM
               # Note: npm will implicitly apply the "latest" tag if the `--tag` option is not specified.
               # If the version to be released is less than the previously published "latest" version and 
@@ -165,3 +165,49 @@ jobs:
               working-directory: ./cedar-wasm/pkg/
               env:
                   NPM_TAG: ${{ needs.compute-values.outputs.npm_tag }}
+
+    # After a successful publish, check that the package is on npm, that it installs, and that the
+    # installed module loads and reports the published version. This job uses no environment, so
+    # re-running it needs no approval.
+    verify-npm:
+        needs: [publish-npm]
+        runs-on: ubuntu-latest
+        steps:
+            - name: Checkout main (for scripts)
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  ref: main
+                  sparse-checkout: .github/scripts
+                  path: __main
+            # The script only uses the standard library, so the runner's python3 is enough.
+            - name: Wait for the package on npm
+              run: python3 __main/.github/scripts/wait-for-published.py npm "@cedar-policy/cedar-wasm=${TAG_NAME#v}" --initial-delay 60 --interval 30 --timeout 600
+              env:
+                  TAG_NAME: ${{ inputs.tag }}
+            - name: Set up Node.js
+              uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+              with:
+                  node-version: "26" # Node 26 LTS, bundles npm 11
+                  registry-url: "https://registry.npmjs.org"
+            # The root export targets bundlers and cannot be loaded by plain node, so this loads the
+            # `nodejs` export and calls `getCedarSDKVersion()`, which returns the Cargo workspace version.
+            - name: Install the package and check its version
+              run: |
+                  export VERSION="${TAG_NAME#v}"
+                  DIR="$RUNNER_TEMP/verify-cedar-wasm"
+                  mkdir -p "$DIR"
+                  cd "$DIR"
+                  npm init -y > /dev/null
+                  npm install --ignore-scripts "@cedar-policy/cedar-wasm@$VERSION"
+                  node -e '
+                      const expected = process.env.VERSION;
+                      const wasm = require("@cedar-policy/cedar-wasm/nodejs");
+                      const actual = wasm.getCedarSDKVersion();
+                      console.log(`getCedarSDKVersion(): ${actual}`);
+                      if (actual !== expected) {
+                          console.log(`::error::@cedar-policy/cedar-wasm@${expected} reports SDK version ${actual}.`);
+                          process.exit(1);
+                      }
+                  '
+              env:
+                  TAG_NAME: ${{ inputs.tag }}
