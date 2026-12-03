@@ -8,15 +8,18 @@ Our symbolic compiler and verifiers have been [formally modeled and verified in 
 to guarantee trustworthy verification results.
 
 SymCC currently supports formally verifying the following properties:
-- Policy never errors (`CedarSymCompiler::check_never_errors`).
-- Policy set always allows (`CedarSymCompiler::check_always_allows`).
-- Policy set always denies (`CedarSymCompiler::check_always_denies`).
-- Policy set subsumption (`CedarSymCompiler::check_implies`).
-- Policy set equivalence (`CedarSymCompiler::check_equivalent`).
-- Policy set disjointness (`CedarSymCompiler::check_disjoint`).
+- Policy never errors (`CedarSymCompiler::check_never_errors_opt`).
+- Policy set always allows (`CedarSymCompiler::check_always_allows_opt`).
+- Policy set always denies (`CedarSymCompiler::check_always_denies_opt`).
+- Policy set subsumption (`CedarSymCompiler::check_implies_opt`).
+- Policy set equivalence (`CedarSymCompiler::check_equivalent_opt`).
+- Policy set disjointness (`CedarSymCompiler::check_disjoint_opt`).
 
-For each of them, we also have the `CedarSymCompiler::check_*_with_counterexample` counterparts that
+For each of them, we also have the `CedarSymCompiler::check_*_with_counterexample_opt` counterparts that
 produce a counterexample (a synthesized request and entity store) if the property is not true.
+
+These functions take a `CompiledPolicy` or `CompiledPolicySet`, which you compile once per request
+environment and can reuse across many queries.
 
 ## Setup
 
@@ -33,7 +36,7 @@ To verify that a policy set does not always allow every well-formed request:
 use tokio;
 use std::str::FromStr;
 use cedar_policy::{Schema, PolicySet, Authorizer, Decision};
-use cedar_policy_symcc::{solver::LocalSolver, CedarSymCompiler, SymEnv, WellTypedPolicies};
+use cedar_policy_symcc::{solver::LocalSolver, CedarSymCompiler, CompiledPolicySet, CompiledSchema};
 
 #[tokio::main]
 async fn main() {
@@ -57,21 +60,22 @@ async fn main() {
     let cvc5 = LocalSolver::cvc5().unwrap();
     let mut compiler = CedarSymCompiler::new(cvc5).unwrap();
 
+    // Encode the schema symbolically once, and reuse it for every request environment
+    let compiled_schema = CompiledSchema::new(&schema).unwrap();
+
     // Iterate through all request environments and check the property
     for req_env in schema.request_envs() {
-        // Encode the request environment symbolically
-        let sym_env = SymEnv::new(&schema, &req_env).unwrap();
+        // Validate, type check and symbolically compile the policy set
+        // for this request environment
+        let compiled_policies = CompiledPolicySet::compile(&policy_set, &req_env, &compiled_schema).unwrap();
 
-        // Validate/type check the policy set
-        let typed_policies = WellTypedPolicies::from_policies(&policy_set, &req_env, &schema).unwrap();
-
-        // Verify that `policy_set` does not always allow any request
-        let always_denies = compiler.check_always_allows(&typed_policies, &sym_env).await.unwrap();
-        assert!(!always_denies);
+        // Verify that `policy_set` does not always allow every request
+        let always_allows = compiler.check_always_allows_opt(&compiled_policies).await.unwrap();
+        assert!(!always_allows);
 
         // Similar to above, but returns a counterexample (a synthesized request
         // and entity store) which is denied by the policy set.
-        let cex = compiler.check_always_allows_with_counterexample(&typed_policies, &sym_env).await.unwrap().unwrap();
+        let cex = compiler.check_always_allows_with_counterexample_opt(&compiled_policies).await.unwrap().unwrap();
         let resp = Authorizer::new().is_authorized(&cex.request, &policy_set, &cex.entities);
         assert!(resp.decision() == Decision::Deny);
     }
