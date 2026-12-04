@@ -1,0 +1,378 @@
+# Note: This workflow can only be run from the 'main' branch to
+# ensure that the latest version of this workflow is used.
+# The tags are created on the head of the `release_branch` input.
+#
+# **WHEN TO RUN IT**
+# Once the release branch is *ready to release as is*, since its current head is
+# what gets tagged, and before publish.yml, which publishes from these tags. Before running it:
+# - every change for the release is merged into the release branch, the crate versions are
+#   bumped there, and nothing else is pending on it;
+# - the changelog sections for the released versions are merged on 'main';
+# - cedar-spec and cedar-integration-tests have their release/<major>.<minor>.x branches at the
+#   commits to release: the core tag triggers mirror_release_tags.yml, which tags their heads.
+# The workflow checks the crate versions, the changelog sections on 'main', the CI of the PR that
+# produced the release branch head, and the existing tags. It cannot check the rest.
+#
+# Creates the release tags on one commit, then the GitHub releases for the core and symcc tags.
+# The CLI tag gets no release from this workflow: pushing it triggers
+# cedar-policy-cli-release.yml (cargo-dist), which creates the CLI release with its binaries
+# and fails if a release for the tag already exists.
+#
+# If the CLI release fails (the workflow cedar-policy-cli-release.yml, not this one, fails on the
+# CLI tag), the recovery is manual. If the failure is transient, re-run the failed jobs of that run,
+# then the failed create-releases job of this run. Otherwise, GitHub runs the workflow file and
+# Cargo.toml of the tagged commit, so re-running that workflow or fixing 'main' does not help, and
+# re-running this workflow fails on the existing tags. CI does not build the release targets, so
+# this can happen on platform issues (e.g. 4.15.0, on a runner label GitHub stopped supporting).
+# In that case:
+# 1. Merge the fix into the release branch (and into 'main' for the next release).
+# 2. Check that the failed run left no CLI release, draft or not, and delete it if it did.
+# 3. Delete the CLI tag and push it again on the new head of the release branch. This triggers
+#    cedar-policy-cli-release.yml again.
+# 4. Re-run the failed create-releases job of this workflow's run. It waits for the new CLI release
+#    run and then sets the latest release. Re-runs are possible for 30 days after the run.
+# The CLI tag is then on another commit than the core tag, so if the crates are not published yet,
+# publish.yml can no longer use target 'all': publish with 'core', 'symcc' and 'cli' separately.
+name: Create release tags and GitHub releases
+on:
+    workflow_dispatch:
+        inputs:
+            release_branch:
+                required: true
+                type: string
+                description: "Branch to tag, at its current head (e.g. release/4.15.x). The head must be the commit to release."
+            core_version:
+                required: false
+                type: string
+                description: "Core version to tag as v<version> (e.g. 4.15.0). Leave empty if core is not released."
+            symcc_version:
+                required: false
+                type: string
+                description: "symcc version to tag as cedar-policy-symcc-v<version> (e.g. 0.9.0). Leave empty if symcc is not released."
+            cli_version:
+                required: false
+                type: string
+                description: "CLI version to tag as cedar-policy-cli-v<version> (e.g. 4.15.0). Leave empty if the CLI is not released."
+            force:
+                required: false
+                type: boolean
+                default: false
+                description: "Continue even if CI on the release branch head is not green."
+# Declare default permissions as read only.
+permissions: read-all
+jobs:
+    # Checks everything that can be checked before anything is created, so that a bad input
+    # fails before the approval and without leaving partial state.
+    validate:
+        runs-on: ubuntu-latest
+        outputs:
+            sha: ${{ steps.head.outputs.sha }}
+            tags: ${{ steps.inputs.outputs.tags }}
+        steps:
+            # Check that this workflow was triggered from the 'main' branch.
+            - name: Validate branch
+              if: github.ref != 'refs/heads/main'
+              uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+              with:
+                  script: core.setFailed('This workflow must be triggered from the "main" branch.')
+            - name: Validate inputs
+              id: inputs
+              run: |
+                  SEMVER_PATTERN="^[0-9]+\.[0-9]+\.[0-9]+$"
+                  errors=()
+                  tags=()
+                  # release/<major>.<minor>.x, or a symcc snapshot branch release/cedar-policy-symcc-0.<minor>.x
+                  BRANCH_PATTERN="^release/([0-9]+\.[0-9]+|cedar-policy-symcc-0\.[0-9]+)\.x$"
+                  if [[ ! "$RELEASE_BRANCH" =~ $BRANCH_PATTERN ]]; then
+                      errors+=("release_branch must match $BRANCH_PATTERN, got '$RELEASE_BRANCH'.")
+                  fi
+                  if [[ -z "$CORE_VERSION$SYMCC_VERSION$CLI_VERSION" ]]; then
+                      errors+=("At least one of core_version, symcc_version and cli_version is required.")
+                  fi
+                  if [[ -n "$CORE_VERSION" ]]; then
+                      if [[ "$CORE_VERSION" =~ $SEMVER_PATTERN ]]; then tags+=("v$CORE_VERSION"); else errors+=("core_version must match $SEMVER_PATTERN"); fi
+                  fi
+                  # Note the explicit 0, as in publish.yml: the process will need changing once symcc is stable.
+                  if [[ -n "$SYMCC_VERSION" ]]; then
+                      if [[ "$SYMCC_VERSION" =~ ^0\.[0-9]+\.[0-9]+$ ]]; then tags+=("cedar-policy-symcc-v$SYMCC_VERSION"); else errors+=("symcc_version must match ^0\.[0-9]+\.[0-9]+$"); fi
+                  fi
+                  if [[ -n "$CLI_VERSION" ]]; then
+                      if [[ "$CLI_VERSION" =~ $SEMVER_PATTERN ]]; then tags+=("cedar-policy-cli-v$CLI_VERSION"); else errors+=("cli_version must match $SEMVER_PATTERN"); fi
+                  fi
+                  if [[ ${#errors[@]} -gt 0 ]]; then
+                      for err in "${errors[@]}"; do
+                          echo "::error::$err"
+                      done
+                      exit 1
+                  fi
+                  echo "tags=${tags[*]}" >> "$GITHUB_OUTPUT"
+              env:
+                  RELEASE_BRANCH: ${{ inputs.release_branch }}
+                  CORE_VERSION: ${{ inputs.core_version }}
+                  SYMCC_VERSION: ${{ inputs.symcc_version }}
+                  CLI_VERSION: ${{ inputs.cli_version }}
+            # The release branch is not checked out: only its Cargo.toml files are needed, and
+            # they are fetched at the recorded commit, so no code from the branch is on disk.
+            # Every later job uses this commit, so the tags all land on one commit even if the
+            # branch moves while the run waits for approval.
+            - name: Record release branch head
+              id: head
+              run: |
+                  if ! SHA=$(gh api "repos/$GITHUB_REPOSITORY/branches/$RELEASE_BRANCH" --jq .commit.sha); then
+                      echo "::error::Branch '$RELEASE_BRANCH' not found."
+                      exit 1
+                  fi
+                  echo "::notice::Tagging $RELEASE_BRANCH at $SHA"
+                  echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  RELEASE_BRANCH: ${{ inputs.release_branch }}
+            # Main is checked out for the latest scripts and the changelogs, which are maintained
+            # on 'main' only (release branches have stubs). The sparse checkout keeps main's
+            # Cargo.toml files out.
+            - name: Checkout main (for scripts and changelogs)
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  ref: main
+                  path: __main
+                  sparse-checkout-cone-mode: false
+                  sparse-checkout: |
+                      .github/scripts/
+                      cedar-policy/CHANGELOG.md
+                      cedar-policy-symcc/CHANGELOG.md
+            - name: Set up Python
+              uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+              with:
+                  python-version: ">=3.11" # needs tomllib, in stdlib from 3.11
+            # check-crate-version.py reads <crate>/Cargo.toml and, for an inherited version, the
+            # workspace Cargo.toml in the parent directory.
+            - name: Validate versions against Cargo.toml on the release branch
+              run: |
+                  DIR="$RUNNER_TEMP/release-manifests"
+                  fetch() {
+                      mkdir -p "$(dirname "$DIR/$1")"
+                      gh api -H "Accept: application/vnd.github.raw+json" "repos/$GITHUB_REPOSITORY/contents/$1?ref=$SHA" > "$DIR/$1"
+                  }
+                  fetch Cargo.toml
+                  check() {
+                      fetch "$1/Cargo.toml"
+                      (cd "$DIR" && python3 "$GITHUB_WORKSPACE/__main/.github/scripts/check-crate-version.py" "$1" "$2")
+                  }
+                  if [[ -n "$CORE_VERSION" ]]; then check cedar-policy-core "$CORE_VERSION"; fi
+                  if [[ -n "$SYMCC_VERSION" ]]; then check cedar-policy-symcc "$SYMCC_VERSION"; fi
+                  if [[ -n "$CLI_VERSION" ]]; then check cedar-policy-cli "$CLI_VERSION"; fi
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  SHA: ${{ steps.head.outputs.sha }}
+                  CORE_VERSION: ${{ inputs.core_version }}
+                  SYMCC_VERSION: ${{ inputs.symcc_version }}
+                  CLI_VERSION: ${{ inputs.cli_version }}
+            # CI only runs on pull requests, so this checks the head commit of the PR that was
+            # merged to produce the release branch head.
+            - name: Check CI on the release branch head
+              run: |
+                  if [[ "$FORCE" == "true" ]]; then
+                      python3 __main/.github/scripts/release-tags.py check-ci "$SHA" --force
+                  else
+                      python3 __main/.github/scripts/release-tags.py check-ci "$SHA"
+                  fi
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  SHA: ${{ steps.head.outputs.sha }}
+                  FORCE: ${{ inputs.force }}
+            - name: Check existing tags
+              run: |
+                  read -ra tags <<< "$TAGS"
+                  python3 __main/.github/scripts/release-tags.py check-tags "$SHA" "${tags[@]}"
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  SHA: ${{ steps.head.outputs.sha }}
+                  TAGS: ${{ steps.inputs.outputs.tags }}
+            # A symcc section may have no entries: symcc gets a patch release with no changes of
+            # its own when it is bumped for a core dependency change (e.g. 0.8.1, 0.5.3).
+            - name: Check changelog sections on main
+              run: |
+                  if [[ -n "$CORE_VERSION" ]]; then python3 __main/.github/scripts/release-tags.py release-notes __main/cedar-policy/CHANGELOG.md "$CORE_VERSION" "" > /dev/null; fi
+                  if [[ -n "$SYMCC_VERSION" ]]; then python3 __main/.github/scripts/release-tags.py release-notes __main/cedar-policy-symcc/CHANGELOG.md "$SYMCC_VERSION" "" --allow-empty > /dev/null; fi
+                  echo "Changelog sections found."
+              env:
+                  CORE_VERSION: ${{ inputs.core_version }}
+                  SYMCC_VERSION: ${{ inputs.symcc_version }}
+    create-tags:
+        needs: [validate]
+        runs-on: ubuntu-latest
+        environment: release # See https://github.com/cedar-policy/cedar/settings/environments
+        steps:
+            - name: Checkout main (for scripts)
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  ref: main
+                  sparse-checkout: .github/scripts
+                  path: __main
+            # Tags pushed with GITHUB_TOKEN do not trigger other workflows. The CLI tag must
+            # trigger cedar-policy-cli-release.yml and the core tag mirror_release_tags.yml, so
+            # the tags are created with a token for the cedar-policy-automation GitHub App
+            # (also used by mirror_release_tags.yml), limited to this repo and to contents.
+            - name: Generate GitHub App token
+              id: app-token
+              uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+              with:
+                  app-id: ${{ vars.APP_ID }}
+                  private-key: ${{ secrets.APP_PRIVATE_KEY }}
+                  repositories: ${{ github.event.repository.name }}
+                  permission-contents: write
+            - name: Create tags
+              run: |
+                  read -ra tags <<< "$TAGS"
+                  python3 __main/.github/scripts/release-tags.py create-tags "$SHA" "${tags[@]}"
+              env:
+                  GH_TOKEN: ${{ steps.app-token.outputs.token }}
+                  SHA: ${{ needs.validate.outputs.sha }}
+                  TAGS: ${{ needs.validate.outputs.tags }}
+    create-releases:
+        needs: [validate, create-tags]
+        runs-on: ubuntu-latest
+        permissions:
+            contents: write # Create and edit releases
+            actions: read # Find and watch the CLI release run
+        steps:
+            - name: Checkout main (for scripts and changelogs)
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  ref: main
+                  sparse-checkout-cone-mode: false
+                  sparse-checkout: |
+                      .github/scripts/
+                      cedar-policy/CHANGELOG.md
+                      cedar-policy-symcc/CHANGELOG.md
+            # An existing release is left as is, so a re-run does not overwrite edited notes.
+            # No release is made latest here; "Set the latest release" does that at the end.
+            - name: Create core and symcc releases
+              id: create
+              run: |
+                  create_release() {
+                      local tag="$1" changelog="$2" version="$3" intro="$4" allow_empty="${5:-}"
+                      if gh release view "$tag" > /dev/null 2>&1; then
+                          echo "::notice::A release for $tag already exists; nothing to do for it."
+                          return
+                      fi
+                      python3 .github/scripts/release-tags.py release-notes "$changelog" "$version" "$intro" $allow_empty > "$RUNNER_TEMP/notes-$tag.md"
+                      gh release create "$tag" --verify-tag --title "$tag" --notes-file "$RUNNER_TEMP/notes-$tag.md" --latest=false
+                      echo "Created release $tag"
+                  }
+                  if [[ -n "$CORE_VERSION" ]]; then
+                      create_release "v$CORE_VERSION" cedar-policy/CHANGELOG.md "$CORE_VERSION" \
+                          "Release $CORE_VERSION, available on crates.io"
+                  fi
+                  if [[ -n "$SYMCC_VERSION" ]]; then
+                      create_release "cedar-policy-symcc-v$SYMCC_VERSION" cedar-policy-symcc/CHANGELOG.md "$SYMCC_VERSION" \
+                          "Release $SYMCC_VERSION of cedar-policy-symcc, available on crates.io" --allow-empty
+                  fi
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  CORE_VERSION: ${{ inputs.core_version }}
+                  SYMCC_VERSION: ${{ inputs.symcc_version }}
+            # cargo-dist creates the CLI release without --latest, and the API then defaults to
+            # make_latest=true, so the CLI release becomes latest when it is published.
+            # Waiting for the CLI release run lets the next step set the latest release afterwards.
+            # A successful run takes about 30 minutes (43967777233 for 4.15.0 took 31).
+            - name: Wait for the CLI release
+              if: inputs.cli_version != ''
+              run: |
+                  TAG="cedar-policy-cli-v$CLI_VERSION"
+                  if gh release view "$TAG" > /dev/null 2>&1; then
+                      echo "::notice::A release for $TAG already exists; not waiting for cedar-policy-cli-release.yml."
+                      exit 0
+                  fi
+                  RUN_ID=""
+                  for _ in $(seq 20); do
+                      RUN_ID=$(gh run list --workflow cedar-policy-cli-release.yml --event push --branch "$TAG" --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+                      [[ -n "$RUN_ID" ]] && break
+                      sleep 30
+                  done
+                  if [[ -z "$RUN_ID" ]]; then
+                      echo "::error::No cedar-policy-cli-release.yml run found for $TAG after 10 minutes. Check that the tag push triggered it."
+                      exit 1
+                  fi
+                  URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$RUN_ID"
+                  echo "Watching $URL"
+                  STATUS=0
+                  timeout "$WAIT_MINUTES"m gh run watch "$RUN_ID" --exit-status --interval 60 > /dev/null || STATUS=$?
+                  if [[ $STATUS -eq 124 ]]; then
+                      echo "::error::The CLI release run for $TAG is still running after $WAIT_MINUTES minutes: $URL. It can still make the CLI release latest; re-run this job once that run has finished."
+                      exit 1
+                  elif [[ $STATUS -ne 0 ]]; then
+                      echo "::error::The CLI release run for $TAG failed: $URL."
+                      exit 1
+                  fi
+                  echo "::notice::The CLI release run for $TAG succeeded: $URL"
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  CLI_VERSION: ${{ inputs.cli_version }}
+                  WAIT_MINUTES: 90
+            # The latest release is always the core release with the highest version, never a symcc
+            # or CLI release. This also runs when the CLI release run failed: that run can no longer
+            # publish a release, so the latest release set here stays.
+            - name: Set the latest release
+              if: ${{ !cancelled() && steps.create.outcome == 'success' }}
+              run: |
+                  TARGET=$(python3 .github/scripts/release-tags.py highest-core-release)
+                  if [[ -z "$TARGET" ]]; then
+                      echo "::notice::There is no core release; leaving the latest release to GitHub."
+                      exit 0
+                  fi
+                  CURRENT=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || true)
+                  if [[ "$CURRENT" == "$TARGET" ]]; then
+                      echo "::notice::$TARGET is already the latest release."
+                      exit 0
+                  fi
+                  gh release edit "$TARGET" --latest
+                  echo "::notice::Marked $TARGET as the latest release (it was ${CURRENT:-none})."
+              env:
+                  GH_TOKEN: ${{ github.token }}
+            # The core tag triggers mirror_release_tags.yml, which creates the same tag in
+            # cedar-spec and cedar-integration-tests. This checks for those tags rather than for
+            # that run's result, so it also passes if they were created by hand after a failure.
+            # It runs after "Set the latest release" so that a failure here does not skip it.
+            - name: Check the mirrored core tags
+              if: ${{ !cancelled() && inputs.core_version != '' }}
+              run: |
+                  TAG="v$CORE_VERSION"
+                  missing=()
+                  for _ in $(seq 10); do
+                      missing=()
+                      for repo in cedar-spec cedar-integration-tests; do
+                          if SHA=$(gh api "repos/$GITHUB_REPOSITORY_OWNER/$repo/commits/refs/tags/$TAG" --jq .sha 2>/dev/null); then
+                              echo "$repo: $TAG is on $SHA"
+                          else
+                              missing+=("$repo")
+                          fi
+                      done
+                      [[ ${#missing[@]} -eq 0 ]] && exit 0
+                      sleep 30
+                  done
+                  RUN_ID=$(gh run list --workflow mirror_release_tags.yml --event push --branch "$TAG" --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+                  RUN="${RUN_ID:+$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$RUN_ID}"
+                  echo "::error::$TAG is missing in ${missing[*]} after 5 minutes. mirror_release_tags.yml run: ${RUN:-none found}. Create the tag on the head of release/<major>.<minor>.x in each of those repositories."
+                  exit 1
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  CORE_VERSION: ${{ inputs.core_version }}
+            - name: Summary
+              if: always()
+              run: |
+                  {
+                      echo "### Release tags on \`$RELEASE_BRANCH\` at \`$SHA\`"
+                      for tag in $TAGS; do
+                          if gh release view "$tag" > /dev/null 2>&1; then
+                              echo "- \`$tag\`: release $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$tag"
+                          else
+                              echo "- \`$tag\`: tag only, no release"
+                          fi
+                      done
+                  } | tee -a "$GITHUB_STEP_SUMMARY"
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  RELEASE_BRANCH: ${{ inputs.release_branch }}
+                  SHA: ${{ needs.validate.outputs.sha }}
+                  TAGS: ${{ needs.validate.outputs.tags }}
