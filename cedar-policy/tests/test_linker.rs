@@ -651,14 +651,15 @@ entity Z;
     );
 }
 
-/// A link keeps the resolution each input already had. `R.act` resolves to
-/// the empty-namespace `Action` in `p` and stays there, although `c` makes
-/// `N::Action` exist. Writing the same declarations as one schema would
-/// resolve `act` to `N::Action` instead.
+/// Error: a link may not declare an action type that shadows a type `p` refers to.
+/// `R.act` refers to the empty-namespace `Action` in `p`. Once `c` makes
+/// `N::Action` exist, Cedar text would resolve `act` to `N::Action` instead, so the
+/// linked schema could not be written as one schema. This is the RFC 70 rule
+/// applied to action types. The Lean model has no namespaces and does not cover it.
 #[test]
-fn a_link_may_declare_a_namespaced_action() {
-    link_ok(
-        "a_link_may_declare_a_namespaced_action",
+fn a_link_may_not_declare_a_namespaced_action_that_shadows_a_referenced_action_type() {
+    link_err(
+        "a_link_may_not_declare_a_namespaced_action_that_shadows_a_referenced_action_type",
         r#"
 action a;
 namespace N {
@@ -670,10 +671,7 @@ namespace N {
   action b;
 }
 "#,
-        r#"
-action a;
-namespace N { entity R { act: Action }; action b; }
-"#,
+        "not modelled in Lean (RFC 70)",
     );
 }
 

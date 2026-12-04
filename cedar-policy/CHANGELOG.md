@@ -51,6 +51,7 @@ Cedar Language Version: TBD
   protobuf schemas) now rejects a reference to the empty-namespace `Action` type from inside a
   namespace `NS` that also defines actions. Cedar schema text and JSON
   resolve such a reference to `NS::Action`, so the schema changed meaning when printed and parsed again (#2745).
+  `Schema::schema_link` also refuses a link that would produce such a schema.
 
 ## [4.15.0] - 2026-11-16
 
