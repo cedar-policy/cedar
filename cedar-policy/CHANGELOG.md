@@ -33,6 +33,10 @@ Cedar Language Version: TBD
 - Parse errors suggest `&&` and `||` for mistaken logical operators `and`, `or`, `&`, and `|` (#944).
 - `Debug` for `PolicySet` now prints each policy and template as Cedar text keyed by id, and the template of each
   template-linked policy, instead of the internal representation with its source locations (#1254).
+- Policy validation is faster for schemas with many request environments. The validator now
+  skips request environments the policy scope rules out by checking the scope against the
+  schema hierarchy, caching results per action and entity type.
+  Validation results are unchanged.
 
 ### Fixed
 
