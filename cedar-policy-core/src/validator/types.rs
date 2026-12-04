@@ -34,7 +34,8 @@ use std::{
 
 use crate::{
     ast::{
-        BorrowedRestrictedExpr, EntityType, EntityUID, Name, PartialValue, RestrictedExpr, Value,
+        BorrowedRestrictedExpr, EntityType, EntityUID, Name, PartialValue, RestrictedExpr,
+        TruncatedDisplay, Value,
     },
     entities::{
         conformance::typecheck_restricted_expr_against_schematype,
@@ -61,7 +62,10 @@ pub enum BoolType {
 }
 
 /// The main type structure.
-#[derive(Hash, Ord, PartialOrd, Eq, PartialEq, Debug, Clone)]
+///
+/// `Debug` and `Display` print at most `DISPLAY_NODE_BUDGET` constructors, because
+/// a `Type` that uses common types can be exponentially larger than the schema.
+#[derive(Hash, Ord, PartialOrd, Eq, PartialEq, Clone)]
 pub enum Type {
     /// Bottom type. Sub-type of all types.
     Never,
@@ -800,6 +804,19 @@ impl Type {
 
 impl Display for Type {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.fmt_with_default_budget(f)
+    }
+}
+
+// Same as `Display`. A derived `Debug` prints the expansion.
+impl std::fmt::Debug for Type {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        Display::fmt(self, f)
+    }
+}
+
+impl TruncatedDisplay for Type {
+    fn fmt_node(&self, f: &mut impl std::fmt::Write, budget: &mut usize) -> std::fmt::Result {
         match self {
             Type::Never => write!(f, "__cedar::internal::Never"),
             Type::Bool(BoolType::True) => write!(f, "__cedar::internal::True"),
@@ -808,7 +825,11 @@ impl Display for Type {
             Type::Long => write!(f, "Long"),
             Type::String => write!(f, "String"),
             Type::Set { element_type } => match element_type {
-                Some(element_type) => write!(f, "Set<{element_type}>"),
+                Some(element_type) => {
+                    write!(f, "Set<")?;
+                    element_type.fmt_truncated(f, budget)?;
+                    write!(f, ">")
+                }
                 None => write!(f, "Set<__cedar::internal::Any>"),
             },
             Type::Entity(EntityKind::AnyEntity) => {
@@ -836,7 +857,7 @@ impl Display for Type {
                         write!(f, "?")?;
                     }
                     write!(f, ": ")?;
-                    ty.display_type(f)?;
+                    ty.attr_type.fmt_truncated(f, budget)?;
                     write!(f, ",")?;
                 }
                 write!(f, "}}")
@@ -1475,12 +1496,6 @@ impl AttributeType {
     /// Is the attribute required?
     pub fn is_required(&self) -> bool {
         self.is_required
-    }
-
-    /// Display just the type portion of the [`AttributeType`], ignoring the
-    /// `is_required` flag
-    fn display_type(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.attr_type.fmt(f)
     }
 
     /// Get the least upper bound of two [`AttributeType`]s
@@ -2981,6 +2996,7 @@ mod test {
 #[cfg(test)]
 mod sharing_tests {
     use super::*;
+    use crate::ast::{DISPLAY_NODE_BUDGET, DISPLAY_TRUNCATED};
     use cool_asserts::assert_matches;
 
     /// `T0 = {a: leaf}` and `Ti = {a: T(i-1), b: T(i-1)}`, with sharing.
@@ -3053,5 +3069,49 @@ mod sharing_tests {
             }
         }
         assert_eq!(core_nodes.len(), n + 1);
+    }
+
+    #[test]
+    fn printing_is_bounded() {
+        let t = shared_chain(60, Type::primitive_long());
+        for ty in [Type::set(Arc::new(t.clone())), t] {
+            let core = ty.to_core_schema_type().unwrap();
+            for shown in [
+                ty.to_string(),
+                format!("{ty:?}"),
+                core.to_string(),
+                format!("{core:?}"),
+            ] {
+                assert!(
+                    shown.len() < 30 * DISPLAY_NODE_BUDGET,
+                    "{} bytes",
+                    shown.len()
+                );
+                assert!(shown.contains(DISPLAY_TRUNCATED));
+            }
+        }
+        let small = shared_chain(2, Type::primitive_long());
+        assert_eq!(
+            format!("{small:?}"),
+            "{a: {a: {a: Long,},b: {a: Long,},},b: {a: {a: Long,},b: {a: Long,},},}"
+        );
+        assert_eq!(
+            format!("{:?}", small.to_core_schema_type().unwrap()),
+            r#"{ "a" => (required) { "a" => (required) { "a" => (required) long }, "b" => (required) { "a" => (required) long } }, "b" => (required) { "a" => (required) { "a" => (required) long }, "b" => (required) { "a" => (required) long } } }"#
+        );
+        // A record with `n` attributes has `n + 1` constructors.
+        let flat = |n: usize| {
+            Type::record_with_required_attributes(
+                (0..n).map(|i| (format!("a{i}").into(), Arc::new(Type::primitive_long()))),
+                OpenTag::ClosedAttributes,
+            )
+        };
+        let full = flat(DISPLAY_NODE_BUDGET - 1);
+        assert!(!full.to_string().contains(DISPLAY_TRUNCATED));
+        assert!(!format!("{:?}", full.to_core_schema_type().unwrap()).contains(DISPLAY_TRUNCATED));
+        let over = flat(DISPLAY_NODE_BUDGET);
+        assert!(over.to_string().ends_with("a999: <truncated>,}"));
+        assert!(format!("{:?}", over.to_core_schema_type().unwrap())
+            .ends_with(r#""a999" => (required) <truncated> }"#));
     }
 }

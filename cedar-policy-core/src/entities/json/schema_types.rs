@@ -14,14 +14,14 @@
  * limitations under the License.
  */
 
-use crate::ast::{EntityType, Name, Type};
+use crate::ast::{EntityType, Name, TruncatedDisplay, Type};
 use itertools::Itertools;
 use smol_str::SmolStr;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// Possible types that schema-based parsing can expect for Cedar values.
-#[derive(Debug, Hash, PartialEq, Eq, Clone)]
+#[derive(Hash, PartialEq, Eq, Clone)]
 pub enum SchemaType {
     /// Boolean
     Bool,
@@ -59,7 +59,7 @@ pub enum SchemaType {
 }
 
 /// Attribute type structure used in [`SchemaType`]
-#[derive(Debug, Hash, PartialEq, Eq, Clone)]
+#[derive(Hash, PartialEq, Eq, Clone)]
 pub struct AttributeType {
     /// Type of the attribute
     pub(crate) attr_type: Arc<SchemaType>,
@@ -146,11 +146,34 @@ impl From<SchemaType> for Type {
 
 impl std::fmt::Display for SchemaType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.fmt_with_default_budget(f)
+    }
+}
+
+// Same as `Display`. A derived `Debug` prints the expansion.
+impl std::fmt::Debug for SchemaType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
+    }
+}
+
+impl std::fmt::Debug for AttributeType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
+    }
+}
+
+impl TruncatedDisplay for SchemaType {
+    fn fmt_node(&self, f: &mut impl std::fmt::Write, budget: &mut usize) -> std::fmt::Result {
         match self {
             Self::Bool => write!(f, "bool"),
             Self::Long => write!(f, "long"),
             Self::String => write!(f, "string"),
-            Self::Set { element_ty } => write!(f, "[{element_ty}]"),
+            Self::Set { element_ty } => {
+                write!(f, "[")?;
+                element_ty.fmt_truncated(f, budget)?;
+                write!(f, "]")
+            }
             Self::EmptySet => write!(f, "[]"),
             Self::Record { attrs, open_attrs } => {
                 write!(f, "{{ ")?;
@@ -162,7 +185,8 @@ impl std::fmt::Display for SchemaType {
                     .sorted_unstable_by_key(|(k, _)| SmolStr::clone(k))
                     .enumerate()
                 {
-                    write!(f, "{k:?} => {v}")?;
+                    write!(f, "{k:?} => ")?;
+                    v.fmt_truncated(f, budget)?;
                     if i < (attrs.len() - 1) {
                         write!(f, ", ")?;
                     }
@@ -181,15 +205,26 @@ impl std::fmt::Display for SchemaType {
 
 impl std::fmt::Display for AttributeType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.fmt_with_default_budget(f)
+    }
+}
+
+impl TruncatedDisplay for AttributeType {
+    // The attribute wrapper is not counted, only its type.
+    fn fmt_truncated(&self, f: &mut impl std::fmt::Write, budget: &mut usize) -> std::fmt::Result {
+        self.fmt_node(f, budget)
+    }
+
+    fn fmt_node(&self, f: &mut impl std::fmt::Write, budget: &mut usize) -> std::fmt::Result {
         write!(
             f,
-            "({}) {}",
+            "({}) ",
             if self.required {
                 "required"
             } else {
                 "optional"
             },
-            self.attr_type
-        )
+        )?;
+        self.attr_type.fmt_truncated(f, budget)
     }
 }

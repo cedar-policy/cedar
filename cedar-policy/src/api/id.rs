@@ -90,7 +90,6 @@ impl AsRef<str> for EntityId {
         self.0.as_ref()
     }
 }
-
 /// Represents an entity type name. Consists of a namespace and the type name.
 ///
 /// An `EntityTypeName` can can be constructed using
