@@ -47,6 +47,10 @@ Cedar Language Version: TBD
 - Validation, parsing entities and contexts against a schema, and `Display` and `Debug` of schema types no
   longer take time or space exponential in the size of a schema whose common types refer to each other, as in
   `type T1 = { a: T0, b: T0 }; type T2 = { a: T1, b: T1 }; ...`. Types print at most 1000 constructors.
+- In the experimental protobufs feature, schema validation (`try_validate`, used when decoding
+  protobuf schemas) now rejects a reference to the empty-namespace `Action` type from inside a
+  namespace `NS` that also defines actions. Cedar schema text and JSON
+  resolve such a reference to `NS::Action`, so the schema changed meaning when printed and parsed again (#2745).
 
 ## [4.15.0] - 2026-11-16
 
