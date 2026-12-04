@@ -629,6 +629,46 @@ pub trait BoundedDisplay {
     }
 }
 
+/// The number of nodes `TruncatedDisplay` prints by default.
+pub(crate) const DISPLAY_NODE_BUDGET: usize = 1000;
+
+/// Printed by `TruncatedDisplay` in place of the nodes beyond the budget.
+pub(crate) const DISPLAY_TRUNCATED: &str = "<truncated>";
+
+/// Like `Display`, but prints at most a fixed total number of nodes of a tree,
+/// replacing the rest with `<truncated>`.
+///
+/// This differs from `BoundedDisplay`, which caps the width of each set or
+/// record but not the total size. A tree whose subtrees are shared (such as a
+/// type built from common types) can be exponentially larger than its
+/// representation, and only a budget that is threaded through the whole
+/// traversal bounds the output.
+///
+/// Implementors define `fmt_node`. Callers use `fmt_truncated` for children
+/// and `fmt_with_default_budget` at the root, which `Display` and `Debug`
+/// impls should call.
+pub(crate) trait TruncatedDisplay {
+    /// Write `self` and its children. The budget has already been charged for
+    /// `self`; charge it for each child by calling `fmt_truncated` on it.
+    fn fmt_node(&self, f: &mut impl std::fmt::Write, budget: &mut usize) -> std::fmt::Result;
+
+    /// Charge one node of `budget` and write `self`, or write `<truncated>`
+    /// if the budget is exhausted.
+    fn fmt_truncated(&self, f: &mut impl std::fmt::Write, budget: &mut usize) -> std::fmt::Result {
+        if *budget == 0 {
+            return f.write_str(DISPLAY_TRUNCATED);
+        }
+        *budget -= 1;
+        self.fmt_node(f, budget)
+    }
+
+    /// Write `self` with a fresh budget of `DISPLAY_NODE_BUDGET` nodes.
+    fn fmt_with_default_budget(&self, f: &mut impl std::fmt::Write) -> std::fmt::Result {
+        let mut budget = DISPLAY_NODE_BUDGET;
+        self.fmt_truncated(f, &mut budget)
+    }
+}
+
 /// Like `ToString`, but optionally truncates embedded sets/records to `n`
 /// elements/pairs, including recursively.
 ///

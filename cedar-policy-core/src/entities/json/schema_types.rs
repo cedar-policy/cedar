@@ -14,19 +14,11 @@
  * limitations under the License.
  */
 
-use crate::ast::{EntityType, Name, Type};
+use crate::ast::{EntityType, Name, TruncatedDisplay, Type};
 use itertools::Itertools;
 use smol_str::SmolStr;
 use std::collections::BTreeMap;
 use std::sync::Arc;
-
-/// The number of type constructors `Debug` and `Display` print for a schema or
-/// validator type. Types that share common types can be exponentially larger
-/// than the schema.
-pub(crate) const DISPLAY_NODE_BUDGET: usize = 1000;
-
-/// Printed in place of the constructors beyond `DISPLAY_NODE_BUDGET`.
-pub(crate) const DISPLAY_TRUNCATED: &str = "<truncated>";
 
 /// Possible types that schema-based parsing can expect for Cedar values.
 #[derive(Hash, PartialEq, Eq, Clone)]
@@ -154,8 +146,7 @@ impl From<SchemaType> for Type {
 
 impl std::fmt::Display for SchemaType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut budget = DISPLAY_NODE_BUDGET;
-        self.fmt_bounded(f, &mut budget)
+        self.fmt_with_default_budget(f)
     }
 }
 
@@ -172,19 +163,15 @@ impl std::fmt::Debug for AttributeType {
     }
 }
 
-impl SchemaType {
-    fn fmt_bounded(&self, f: &mut std::fmt::Formatter<'_>, budget: &mut usize) -> std::fmt::Result {
-        if *budget == 0 {
-            return write!(f, "{DISPLAY_TRUNCATED}");
-        }
-        *budget -= 1;
+impl TruncatedDisplay for SchemaType {
+    fn fmt_node(&self, f: &mut impl std::fmt::Write, budget: &mut usize) -> std::fmt::Result {
         match self {
             Self::Bool => write!(f, "bool"),
             Self::Long => write!(f, "long"),
             Self::String => write!(f, "string"),
             Self::Set { element_ty } => {
                 write!(f, "[")?;
-                element_ty.fmt_bounded(f, budget)?;
+                element_ty.fmt_truncated(f, budget)?;
                 write!(f, "]")
             }
             Self::EmptySet => write!(f, "[]"),
@@ -199,7 +186,7 @@ impl SchemaType {
                     .enumerate()
                 {
                     write!(f, "{k:?} => ")?;
-                    v.fmt_bounded(f, budget)?;
+                    v.fmt_truncated(f, budget)?;
                     if i < (attrs.len() - 1) {
                         write!(f, ", ")?;
                     }
@@ -218,13 +205,17 @@ impl SchemaType {
 
 impl std::fmt::Display for AttributeType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut budget = DISPLAY_NODE_BUDGET;
-        self.fmt_bounded(f, &mut budget)
+        self.fmt_with_default_budget(f)
     }
 }
 
-impl AttributeType {
-    fn fmt_bounded(&self, f: &mut std::fmt::Formatter<'_>, budget: &mut usize) -> std::fmt::Result {
+impl TruncatedDisplay for AttributeType {
+    // The attribute wrapper is not counted, only its type.
+    fn fmt_truncated(&self, f: &mut impl std::fmt::Write, budget: &mut usize) -> std::fmt::Result {
+        self.fmt_node(f, budget)
+    }
+
+    fn fmt_node(&self, f: &mut impl std::fmt::Write, budget: &mut usize) -> std::fmt::Result {
         write!(
             f,
             "({}) ",
@@ -234,6 +225,6 @@ impl AttributeType {
                 "optional"
             },
         )?;
-        self.attr_type.fmt_bounded(f, budget)
+        self.attr_type.fmt_truncated(f, budget)
     }
 }

@@ -34,11 +34,11 @@ use std::{
 
 use crate::{
     ast::{
-        BorrowedRestrictedExpr, EntityType, EntityUID, Name, PartialValue, RestrictedExpr, Value,
+        BorrowedRestrictedExpr, EntityType, EntityUID, Name, PartialValue, RestrictedExpr,
+        TruncatedDisplay, Value,
     },
     entities::{
         conformance::typecheck_restricted_expr_against_schematype,
-        json::{DISPLAY_NODE_BUDGET, DISPLAY_TRUNCATED},
         AttributeType as CoreAttributeType, SchemaType as CoreSchemaType,
     },
     extensions::{ExtensionFunctionLookupError, Extensions},
@@ -804,8 +804,7 @@ impl Type {
 
 impl Display for Type {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut budget = DISPLAY_NODE_BUDGET;
-        self.fmt_bounded(f, &mut budget)
+        self.fmt_with_default_budget(f)
     }
 }
 
@@ -816,12 +815,8 @@ impl std::fmt::Debug for Type {
     }
 }
 
-impl Type {
-    fn fmt_bounded(&self, f: &mut std::fmt::Formatter<'_>, budget: &mut usize) -> std::fmt::Result {
-        if *budget == 0 {
-            return write!(f, "{DISPLAY_TRUNCATED}");
-        }
-        *budget -= 1;
+impl TruncatedDisplay for Type {
+    fn fmt_node(&self, f: &mut impl std::fmt::Write, budget: &mut usize) -> std::fmt::Result {
         match self {
             Type::Never => write!(f, "__cedar::internal::Never"),
             Type::Bool(BoolType::True) => write!(f, "__cedar::internal::True"),
@@ -832,7 +827,7 @@ impl Type {
             Type::Set { element_type } => match element_type {
                 Some(element_type) => {
                     write!(f, "Set<")?;
-                    element_type.fmt_bounded(f, budget)?;
+                    element_type.fmt_truncated(f, budget)?;
                     write!(f, ">")
                 }
                 None => write!(f, "Set<__cedar::internal::Any>"),
@@ -862,7 +857,7 @@ impl Type {
                         write!(f, "?")?;
                     }
                     write!(f, ": ")?;
-                    ty.attr_type.fmt_bounded(f, budget)?;
+                    ty.attr_type.fmt_truncated(f, budget)?;
                     write!(f, ",")?;
                 }
                 write!(f, "}}")
@@ -3001,6 +2996,7 @@ mod test {
 #[cfg(test)]
 mod sharing_tests {
     use super::*;
+    use crate::ast::{DISPLAY_NODE_BUDGET, DISPLAY_TRUNCATED};
     use cool_asserts::assert_matches;
 
     /// `T0 = {a: leaf}` and `Ti = {a: T(i-1), b: T(i-1)}`, with sharing.
