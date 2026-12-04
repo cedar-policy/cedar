@@ -249,10 +249,21 @@ impl ExtensionValue for IPAddr {
 
     /// The canonical representation of an IP Address formats the IP address string
     /// argument of the `ip` extension.
+    ///
+    /// `ip()` rejects IPv4 embedded in IPv6 in mixed notation, which is how
+    /// `std::net::Ipv6Addr` prints IPv4-mapped addresses (`::ffff:255.0.0.1`),
+    /// so those are printed in hexadecimal (`::ffff:ff00:1`) instead.
     fn canonical_repr(&self) -> (Name, Vec<crate::ast::RestrictedExpr>) {
+        let repr = match self.addr {
+            std::net::IpAddr::V6(a) if a.to_ipv4_mapped().is_some() => {
+                let [.., hi, lo] = a.segments();
+                format!("::ffff:{hi:x}:{lo:x}/{}", self.prefix)
+            }
+            _ => self.to_string(),
+        };
         (
             names::IP_FROM_STR_NAME.clone(),
-            vec![crate::ast::RestrictedExpr::val(self.to_string())],
+            vec![crate::ast::RestrictedExpr::val(repr)],
         )
     }
 }
@@ -1402,5 +1413,28 @@ mod tests {
     #[test]
     fn test_contains_two_multibyte() {
         assert!(!contains_at_least_two("\u{f1b}", '\u{f1b}'));
+    }
+
+    /// The canonical representation must parse back to the same address. In
+    /// particular, IPv4-mapped IPv6 addresses must not use mixed notation
+    /// (`::ffff:255.0.0.1`), which `ip()` rejects.
+    #[test]
+    fn canonical_repr_round_trips() {
+        for s in [
+            "::ffff:ff00:1",
+            "::ffff:ff00:1/96",
+            "::ffff:0:0/96",
+            "::ffff:7f00:1",
+            "::102:304",
+            "2001:db8::1",
+            "::1",
+            "255.0.0.1",
+            "192.168.0.0/16",
+        ] {
+            let addr = IPAddr::from_str(s).unwrap();
+            let (_, args) = addr.canonical_repr();
+            let repr = args[0].as_string().unwrap();
+            assert_eq!(IPAddr::from_str(repr), Ok(addr), "{s} -> {repr}");
+        }
     }
 }
