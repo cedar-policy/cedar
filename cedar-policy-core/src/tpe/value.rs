@@ -166,7 +166,7 @@ impl PartialRecord {
     }
 
     /// The attributes this record explicitly states
-    pub(crate) fn attrs(&self) -> impl Iterator<Item = (&SmolStr, &AttrState)> {
+    pub fn attrs(&self) -> impl Iterator<Item = (&SmolStr, &AttrState)> {
         self.0.iter()
     }
 

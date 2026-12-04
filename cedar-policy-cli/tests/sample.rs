@@ -1802,6 +1802,52 @@ fn test_tpe() {
 
 #[test]
 #[cfg(feature = "tpe")]
+fn test_tpe_partial_context() {
+    let dir = "sample-data/tpe_partial";
+    // `mfa` is marked absent, so `context has mfa` is false.
+    cargo::cargo_bin_cmd!("cedar")
+        .arg("tpe")
+        .arg("--request-json")
+        .arg(format!("{dir}/request.json"))
+        .arg("-p")
+        .arg(format!("{dir}/policies.cedar"))
+        .arg("--entities")
+        .arg(format!("{dir}/partial_entities.json"))
+        .arg("-s")
+        .arg(format!("{dir}/schema.cedarschema"))
+        .assert()
+        .stdout(predicate::str::contains("DENY"))
+        .code(2);
+}
+
+#[test]
+#[cfg(feature = "tpe")]
+fn test_tpe_partial_attributes() {
+    let dir = "sample-data/tpe_partial";
+    // `nickname` is marked absent, so `principal has nickname` is false.
+    cargo::cargo_bin_cmd!("cedar")
+        .arg("tpe")
+        .arg("--principal-type")
+        .arg("User")
+        .arg("--principal-eid")
+        .arg("Alice")
+        .arg("-a")
+        .arg(r#"Action::"View""#)
+        .arg("--resource-type")
+        .arg("Document")
+        .arg("-p")
+        .arg(format!("{dir}/policies.cedar"))
+        .arg("--entities")
+        .arg(format!("{dir}/partial_entities.json"))
+        .arg("-s")
+        .arg(format!("{dir}/schema.cedarschema"))
+        .assert()
+        .stdout(predicate::str::contains("DENY"))
+        .code(2);
+}
+
+#[test]
+#[cfg(feature = "tpe")]
 fn test_tpe_link() {
     let entities: &str = "sample-data/tpe_rfc/entities.json";
     let schema: &str = "sample-data/tpe_rfc/schema.cedarschema";

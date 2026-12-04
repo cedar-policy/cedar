@@ -404,6 +404,7 @@ dependencies = [
  "prost",
  "prost-build",
  "ref-cast",
+ "rstest",
  "semver",
  "serde",
  "serde_json",
