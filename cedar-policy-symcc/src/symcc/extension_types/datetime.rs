@@ -20,9 +20,8 @@
 
 use std::str::FromStr;
 
-use cedar_policy_core::extensions::chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use miette::Diagnostic;
-use num_bigint::{BigInt, BigUint, ParseBigIntError, Sign};
+use num_bigint::ParseBigIntError;
 use thiserror::Error;
 
 /// Internal representation of Cedar `datetime` values.
@@ -115,116 +114,15 @@ impl Datetime {
             }
         }
     }
-
-    /// Returns true iff s is a datetime str in one of our accepted formats and contains a leap second
-    fn date_contains_leap_seconds(s: &str) -> bool {
-        s.len() >= 20 && s.get(17..19) == Some("60")
-    }
-
-    /// Returns true iff s contains the expected delimiters within one of our accepted datetime str formats
-    fn check_component_len(s: &str) -> bool {
-        let check_date_component = |s: &str| -> bool {
-            match s.split('-').collect::<Vec<_>>().as_slice() {
-                [year, month, day] => year.len() == 4 && month.len() == 2 && day.len() == 2,
-                _ => false,
-            }
-        };
-        let check_time_component = |s: &str| -> bool {
-            match s
-                .find(['.', '+', '-', 'Z'])
-                .and_then(|pos| s.split_at_checked(pos))
-            {
-                Some((time, ms_and_tz)) => match time.split(':').collect::<Vec<_>>().as_slice() {
-                    [h, m, s] => {
-                        h.len() == 2 && m.len() == 2 && s.len() == 2 && !ms_and_tz.contains(':')
-                    }
-                    _ => false,
-                },
-                None => false,
-            }
-        };
-
-        match s.split('T').collect::<Vec<_>>().as_slice() {
-            [date] => check_date_component(date),
-            [date, time] => check_date_component(date) && check_time_component(time),
-            _ => false,
-        }
-    }
-
-    fn tz_offset_mins_lt_60(s: &str) -> bool {
-        // Doesn't contain time
-        s.len() <= 10
-            // is UTC
-            || s.ends_with('Z')
-            // Specifies TZ using +xxxx format
-            || s.get((s.len() - 2)..)
-                .and_then(|s| s.parse::<u32>().ok())
-                .is_some_and(|mins_offset| mins_offset < 60)
-    }
 }
 
 impl FromStr for Datetime {
     type Err = DatetimeError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        // Validate datetime str
-        if Self::date_contains_leap_seconds(s)
-            || !Self::check_component_len(s)
-            || !Self::tz_offset_mins_lt_60(s)
-        {
-            return Err(DatetimeError::DatetimeParseError(s.to_string()));
-        }
-
-        // Define the format strings
-        const DATE_ONLY: &str = "%Y-%m-%d";
-        const DATE_UTC: &str = "%Y-%m-%dT%H:%M:%SZ";
-        const DATE_UTC_MILLIS: &str = "%Y-%m-%dT%H:%M:%S.%3fZ";
-        // The documentation states that %z accepts TZ specified as +xxxx or -xxxx
-        // but in practice also accepts +xx:xx and -xx::xx. Thus we need to independently
-        // Validate date strings with TZ do not contain ':' in TZ.
-        const DATE_WITH_OFFSET: &str = "%Y-%m-%dT%H:%M:%S%z";
-        const DATE_WITH_OFFSET_MILLIS: &str = "%Y-%m-%dT%H:%M:%S.%3f%z";
-
-        const MAX_OFFSET_SECONDS: i32 = 86400; // 24 hours in seconds
-
-        // Try parsing with each format
-        #[expect(
-            clippy::unwrap_used,
-            reason = "Should be able to construct a datetime with hour = 0, minute = 0, seconds = 0"
-        )]
-        // Cannot parse a datetime from just date format so use NaiveDate then append time == midnight
-        let datetime = NaiveDate::parse_from_str(s, DATE_ONLY)
-            .map(|date| date.and_hms_opt(0, 0, 0).unwrap())
-            // Datetime expects TZ info to be provided in date string regardless of format str. Use NaiveDatetime for default 'Z' TZ
-            .or_else(|_| NaiveDateTime::parse_from_str(s, DATE_UTC))
-            .or_else(|_| NaiveDateTime::parse_from_str(s, DATE_UTC_MILLIS))
-            // Convert NaiveDatetimes to UTC datetimes
-            .map(|dt| DateTime::<Utc>::from_naive_utc_and_offset(dt, Utc))
-            // Parse date strings that include time zones.
-            .or_else(|_| {
-                DateTime::parse_from_str(s, DATE_WITH_OFFSET).map(|dt| dt.with_timezone(&Utc))
-            })
-            .or_else(|_| {
-                DateTime::parse_from_str(s, DATE_WITH_OFFSET_MILLIS)
-                    .map(|dt| dt.with_timezone(&Utc))
-            })?;
-
-        // Check if the original timezone offset is within bounds (need to parse again for offset checks)
-        let offset = if let Ok(dt) = DateTime::parse_from_str(s, DATE_WITH_OFFSET) {
-            dt.offset().local_minus_utc()
-        } else if let Ok(dt) = DateTime::parse_from_str(s, DATE_WITH_OFFSET_MILLIS) {
-            dt.offset().local_minus_utc()
-        } else {
-            0 // UTC or local time
-        };
-
-        if offset.abs() < MAX_OFFSET_SECONDS {
-            Ok(Self {
-                val: datetime.timestamp_millis(),
-            })
-        } else {
-            Err(DatetimeError::DatetimeParseError(s.to_string()))
-        }
+        cedar_policy_core::extensions::datetime::parse_datetime_millis(s)
+            .map(|val| Self { val })
+            .map_err(|_| DatetimeError::DatetimeParseError(s.to_string()))
     }
 }
 
@@ -300,88 +198,21 @@ impl Duration {
     pub fn to_days(&self) -> i64 {
         self.to_hours() / 24
     }
-
-    /// Parses the unit part of a duration string.
-    fn parse_unit<'a>(
-        s: &'a str,
-        is_neg: bool,
-        suffix: &str,
-    ) -> Result<(i64, &'a str), DatetimeError> {
-        match s.strip_suffix(suffix) {
-            Some(prefix) => {
-                let pos = prefix
-                    .rfind(|c: char| !c.is_ascii_digit())
-                    .map_or(0, |i| i + 1);
-                let (prefix, digits) = prefix
-                    .split_at_checked(pos)
-                    // `pos` might not be aligned with UTF8 boundary, but this can only happen
-                    // if there are non-ascii characters in the duration, which is always an error.
-                    .ok_or_else(|| DatetimeError::DatetimeParseError(s.to_string()))?;
-
-                let val: i64 = BigInt::from_biguint(
-                    if is_neg { Sign::Minus } else { Sign::Plus },
-                    digits.parse::<BigUint>()?,
-                )
-                .try_into()
-                .map_err(|_| DatetimeError::IntegerOverflowDuringParsing)?;
-
-                let ms_val = match suffix {
-                    "ms" => val,
-                    "s" => val
-                        .checked_mul(1000)
-                        .ok_or(DatetimeError::IntegerOverflowDuringParsing)?,
-                    "m" => val
-                        .checked_mul(60 * 1000)
-                        .ok_or(DatetimeError::IntegerOverflowDuringParsing)?,
-                    "h" => val
-                        .checked_mul(60 * 60 * 1000)
-                        .ok_or(DatetimeError::IntegerOverflowDuringParsing)?,
-                    "d" => val
-                        .checked_mul(24 * 60 * 60 * 1000)
-                        .ok_or(DatetimeError::IntegerOverflowDuringParsing)?,
-                    _ => return Err(DatetimeError::InvalidUnit(suffix.to_string())),
-                };
-                Ok((ms_val, prefix))
-            }
-            None => Ok((0, s)),
-        }
-    }
 }
 
 impl FromStr for Duration {
     type Err = DatetimeError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let (is_neg, s) = match s.strip_prefix('-') {
-            Some(s) => (true, s),
-            None => (false, s),
-        };
-
-        if s.is_empty() {
-            return Err(DatetimeError::DatetimeParseError(s.to_string()));
-        }
-
-        let (ms, s) = Self::parse_unit(s, is_neg, "ms")?;
-        let (sec, s) = Self::parse_unit(s, is_neg, "s")?;
-        let (min, s) = Self::parse_unit(s, is_neg, "m")?;
-        let (hr, s) = Self::parse_unit(s, is_neg, "h")?;
-        let (days, s) = Self::parse_unit(s, is_neg, "d")?;
-
-        if !s.is_empty() {
-            return Err(DatetimeError::DatetimeParseError(s.to_string()));
-        }
-
-        Ok(Self {
-            val: days
-                .checked_add(hr)
-                .ok_or(DatetimeError::IntegerOverflowDuringParsing)?
-                .checked_add(min)
-                .ok_or(DatetimeError::IntegerOverflowDuringParsing)?
-                .checked_add(sec)
-                .ok_or(DatetimeError::IntegerOverflowDuringParsing)?
-                .checked_add(ms)
-                .ok_or(DatetimeError::IntegerOverflowDuringParsing)?,
-        })
+        cedar_policy_core::extensions::datetime::parse_duration_millis(s)
+            .map(|val| Self { val })
+            .map_err(|is_overflow| {
+                if is_overflow {
+                    DatetimeError::IntegerOverflowDuringParsing
+                } else {
+                    DatetimeError::DatetimeParseError(s.to_string())
+                }
+            })
     }
 }
 

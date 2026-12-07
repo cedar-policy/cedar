@@ -23,13 +23,12 @@
 use std::{str::FromStr, sync::LazyLock};
 
 use miette::Diagnostic;
-use num_bigint::BigUint;
 use thiserror::Error;
 
 use crate::{
     symcc::{
         bitvec::{BitVec, BitVecError},
-        type_abbrevs::{nat, Fin, Nat, Width, EIGHT, FIVE, SEVEN, TWO},
+        type_abbrevs::{nat, Nat, Width, EIGHT, FIVE, SEVEN, TWO},
     },
     type_abbrevs::SIXTEEN,
 };
@@ -523,9 +522,24 @@ impl FromStr for IPNet {
     type Err = IPError;
 
     fn from_str(s: &str) -> Result<Self> {
-        parse_ipv4_net(s)
-            .or_else(|| parse_ipv6_net(s))
-            .ok_or_else(|| IPError::ParseError(s.to_string()))
+        let (addr, prefix) = cedar_policy_core::extensions::ipaddr::parse_ipaddr(s)
+            .map_err(|_| IPError::ParseError(s.to_string()))?;
+        Ok(match addr {
+            std::net::IpAddr::V4(v4) => {
+                let [a0, a1, a2, a3] = v4.octets();
+                IPNet::V4(CIDRv4 {
+                    addr: IPv4Addr::mk_u8(a0, a1, a2, a3),
+                    prefix: IPv4Prefix::of_nat(nat(u32::from(prefix))),
+                })
+            }
+            std::net::IpAddr::V6(v6) => {
+                let [a0, a1, a2, a3, a4, a5, a6, a7] = v6.segments();
+                IPNet::V6(CIDRv6 {
+                    addr: IPv6Addr::mk_u16(a0, a1, a2, a3, a4, a5, a6, a7),
+                    prefix: IPv6Prefix::of_nat(nat(u32::from(prefix))),
+                })
+            }
+        })
     }
 }
 
@@ -535,192 +549,6 @@ impl Default for IPNet {
             addr: IPv4Addr::mk_u8(0, 0, 0, 0),
             prefix: IPv4Prefix { val: None },
         })
-    }
-}
-
-fn parse_prefix_nat(s: &str, digits: &Nat, size: &Nat) -> Option<Fin> {
-    let len = s.len();
-    // Check length and leading zero constraints
-    if &BigUint::from(len) <= digits && (!s.starts_with('0') || s == "0") {
-        // Parse to number and validate range
-        match s.parse::<Nat>() {
-            Ok(n) if &n <= size => Fin::try_new(size + nat(1), n),
-            _ => None,
-        }
-    } else {
-        None
-    }
-}
-
-fn parse_num_v4(s: &str) -> Option<BitVec> {
-    let len = s.len();
-    // Check length and leading zero constraints
-    if len <= 3 && (!s.starts_with('0') || s == "0") {
-        // Parse to number and validate range
-        match s.parse::<Nat>() {
-            Ok(n) => {
-                if n <= nat(255) {
-                    Some(BitVec::of_nat(EIGHT, n))
-                } else {
-                    None
-                }
-            }
-            _ => None,
-        }
-    } else {
-        None
-    }
-}
-
-fn parse_segs_v4(s: &str) -> Option<IPv4Addr> {
-    let parts: Vec<&str> = s.split('.').collect();
-    if parts.len() != 4 {
-        return None;
-    }
-
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "if condition ensures accesses are within bounds"
-    )]
-    let a0 = parse_num_v4(parts[0])?;
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "if condition ensures accesses are within bounds"
-    )]
-    let a1 = parse_num_v4(parts[1])?;
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "if condition ensures accesses are within bounds"
-    )]
-    let a2 = parse_num_v4(parts[2])?;
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "if condition ensures accesses are within bounds"
-    )]
-    let a3 = parse_num_v4(parts[3])?;
-    #[expect(
-        clippy::unwrap_used,
-        reason = "parse_num_v4 returns bit-vectors of size 8 so mk cannot panic."
-    )]
-    Some(IPv4Addr::mk(&a0, &a1, &a2, &a3).unwrap())
-}
-
-fn parse_ipv4_net(s: &str) -> Option<IPNet> {
-    let parts: Vec<&str> = s.split('/').collect();
-    match parts.as_slice() {
-        [addr] => {
-            let v4 = parse_segs_v4(addr)?;
-            Some(IPNet::V4(CIDRv4 {
-                addr: v4,
-                prefix: IPv4Prefix::of_nat(nat(V4_SIZE.get())),
-            }))
-        }
-        [addr, prefix] => {
-            let v4 = parse_segs_v4(addr)?;
-            let pre = parse_prefix_nat(prefix, &nat(2), &nat(V4_SIZE.get()))?;
-            Some(IPNet::V4(CIDRv4 {
-                addr: v4,
-                prefix: IPv4Prefix::of_nat(pre.to_nat()),
-            }))
-        }
-        _ => None,
-    }
-}
-
-fn is_hex_digit(c: char) -> bool {
-    c.is_ascii_digit() || ('a'..='f').contains(&c) || ('A'..='F').contains(&c)
-}
-
-fn to_hex_nat(c: char) -> Nat {
-    nat(if c.is_ascii_digit() {
-        (c as u32) - ('0' as u32)
-    } else if ('a'..='f').contains(&c) {
-        (c as u32) - ('a' as u32) + 10
-    } else if ('A'..='F').contains(&c) {
-        (c as u32) - ('A' as u32) + 10
-    } else {
-        c as u32
-    })
-}
-
-// Attempts to parse v6 segments into a 16 bit BitVec
-fn parse_num_v6(s: &str) -> Option<BitVec> {
-    let len = s.len();
-    if 0 < len && len <= 4 && s.chars().all(is_hex_digit) {
-        let n = s
-            .chars()
-            .fold(BigUint::ZERO, |acc, c| acc * nat(16) + to_hex_nat(c));
-        if n <= nat(0xffff) {
-            Some(BitVec::of_nat(SIXTEEN, n))
-        } else {
-            None
-        }
-    } else {
-        None
-    }
-}
-
-fn parse_num_segs_v6(s: &str) -> Option<Vec<BitVec>> {
-    if s.is_empty() {
-        return Some(vec![]);
-    }
-    s.split(':').map(parse_num_v6).collect()
-}
-
-fn parse_segs_v6(s: &str) -> Option<IPv6Addr> {
-    // :: is for compressed notation indicating consecutive groups of 0
-    let parts: Vec<&str> = s.split("::").collect();
-    let segs = match parts.as_slice() {
-        [s1] => parse_num_segs_v6(s1),
-        [s1, s2] => {
-            let ns1 = parse_num_segs_v6(s1)?;
-            let ns2 = parse_num_segs_v6(s2)?;
-            let len = ns1.len() + ns2.len();
-            if len < 8 {
-                let mut result = ns1;
-                let bv_zero = BitVec::of_u128(SIXTEEN, 0);
-                result.extend(std::iter::repeat_n(bv_zero, 8 - len));
-                result.extend(ns2);
-                Some(result)
-            } else {
-                None
-            }
-        }
-        _ => None,
-    };
-    match segs.as_deref() {
-        // This is guaranteed to have length 8 because we expand the compressed notation.
-        Some([s0, s1, s2, s3, s4, s5, s6, s7]) =>
-        {
-            #[expect(
-                clippy::unwrap_used,
-                reason = "parse_num_segs_v6 calls parse_num_v6 which creates bit-vectors of size 16."
-            )]
-            Some(IPv6Addr::mk(s0, s1, s2, s3, s4, s5, s6, s7).unwrap())
-        }
-        _ => None,
-    }
-}
-
-fn parse_ipv6_net(s: &str) -> Option<IPNet> {
-    let parts: Vec<&str> = s.split('/').collect();
-    match parts.as_slice() {
-        [addr] => {
-            let v6 = parse_segs_v6(addr)?;
-            Some(IPNet::V6(CIDRv6 {
-                addr: v6,
-                prefix: IPv6Prefix::of_nat(nat(V6_SIZE.get())),
-            }))
-        }
-        [addr, prefix] => {
-            let v6 = parse_segs_v6(addr)?;
-            let pre = parse_prefix_nat(prefix, &nat(3), &nat(V6_SIZE.get()))?;
-            Some(IPNet::V6(CIDRv6 {
-                addr: v6,
-                prefix: IPv6Prefix::of_nat(pre.to_nat()),
-            }))
-        }
-        _ => None,
     }
 }
 
@@ -851,6 +679,12 @@ mod tests {
         test_invalid("::/001", "no leading zeros");
         test_invalid("127.0.0.1/01", "no leading zeros");
         test_invalid("F:AE::F:5:F:F:0/01", "no leading zeros");
+        test_invalid("+1.0.0.1", "no leading plus in octet");
+        test_invalid("127.0.0.1/+8", "no leading plus in IPv4 prefix");
+        test_invalid("::/+8", "no leading plus in IPv6 prefix");
+        test_invalid("1_0.0.0.1", "no underscore in octet");
+        test_invalid("127.0.0.1/1_6", "no underscore in IPv4 prefix");
+        test_invalid("::/1_6", "no underscore in IPv6 prefix");
     }
 
     fn parse_unwrap(s: &str) -> IPNet {

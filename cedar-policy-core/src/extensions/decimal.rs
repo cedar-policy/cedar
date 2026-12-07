@@ -165,6 +165,17 @@ impl Decimal {
     }
 }
 
+/// Parse a decimal string into its internal `i64` representation (`value * 10^4`).
+///
+/// This is public only so that `cedar-policy-symcc` can share the exact same
+/// parsing logic as the evaluator; it is not part of the Cedar API.
+#[doc(hidden)]
+pub fn parse_decimal(s: &str) -> Result<i64, String> {
+    Decimal::from_str(s)
+        .map(|d| d.value)
+        .map_err(|e| e.to_string())
+}
+
 impl std::fmt::Display for Decimal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let abs = i128::from(self.value).abs();

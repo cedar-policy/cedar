@@ -673,6 +673,31 @@ fn parse_datetime(s: &str) -> Result<NaiveDateTime, DateTimeParseError> {
     Ok(NaiveDateTime::new(date, time) + offset?)
 }
 
+/// Parse a datetime string into milliseconds since the Unix epoch.
+///
+/// This is public only so that `cedar-policy-symcc` can share the exact same
+/// parsing logic as the evaluator; it is not part of the Cedar API.
+#[doc(hidden)]
+pub fn parse_datetime_millis(s: &str) -> Result<i64, String> {
+    parse_datetime(s)
+        .map(|dt| DateTime::from(dt).epoch)
+        .map_err(|e| e.to_string())
+}
+
+/// Parse a duration string into milliseconds.
+///
+/// Returns `Ok(millis)` on success, or `Err(is_overflow)` on failure where `true`
+/// indicates an integer overflow and `false` indicates an invalid pattern.
+///
+/// This is public only so that `cedar-policy-symcc` can share the exact same
+/// parsing logic as the evaluator; it is not part of the Cedar API.
+#[doc(hidden)]
+pub fn parse_duration_millis(s: &str) -> Result<i64, bool> {
+    parse_duration(s)
+        .map(|d| d.ms)
+        .map_err(|e| matches!(e, DurationParseError::Overflow))
+}
+
 /// Construct the extension
 pub fn extension() -> Extension {
     let datetime_type = SchemaType::Extension {
