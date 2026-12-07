@@ -1720,7 +1720,9 @@ impl<'a> SingleEnvTypechecker<'a> {
                                 );
                             }
                         };
-                        let type_of_has = if self.tag_types(kind).is_empty() {
+                        let type_of_has = if self.tag_types(kind).is_empty()
+                            && !self.may_have_undeclared_tags(kind)
+                        {
                             // impossible for the type to have any tags, thus the `has` will always be `False`
                             Type::singleton_boolean(false)
                         } else if prior_capability
@@ -1782,7 +1784,21 @@ impl<'a> SingleEnvTypechecker<'a> {
                                 );
                             }
                         };
-                        if prior_capability.contains(&Capability::new_borrowed_tag(arg1, arg2)) {
+                        if prior_capability.contains(&Capability::new_borrowed_tag(arg1, arg2))
+                            && self.may_have_undeclared_tags(kind)
+                        {
+                            // In partial schema validation, the tag may be on an
+                            // entity whose type is not in the schema, so we
+                            // don't know its type. As for attributes we don't
+                            // know about, we give it the bottom type (`Never`).
+                            TypecheckAnswer::success(
+                                ExprBuilder::with_data(Some(Type::Never))
+                                    .with_same_source_loc(bin_expr)
+                                    .get_tag(expr_ty_arg1, expr_ty_arg2),
+                            )
+                        } else if prior_capability
+                            .contains(&Capability::new_borrowed_tag(arg1, arg2))
+                        {
                             // Determine the set of possible tag types for this access.
                             let tag_types = self.tag_types(kind);
                             if tag_types.is_empty() {
@@ -1955,6 +1971,22 @@ impl<'a> SingleEnvTypechecker<'a> {
                 .filter_map(ValidatorEntityType::tag_type)
                 .collect(),
         }
+    }
+
+    /// In partial schema validation, we know nothing about the tags of an
+    /// entity whose type is not declared in the schema (including an entity
+    /// of the `AnyEntity` type): it may have any tags, of any type. Returns
+    /// `true` if `kind` may be such an entity. Always `false` outside of
+    /// partial schema validation.
+    fn may_have_undeclared_tags(&self, kind: &EntityKind) -> bool {
+        self.mode.is_partial()
+            && match kind {
+                EntityKind::AnyEntity => true,
+                // Actions may never have tags.
+                EntityKind::Entity(lub) => lub
+                    .iter()
+                    .any(|ety| !ety.is_action() && self.schema.get_entity_type(ety).is_none()),
+            }
     }
 
     /// Handles typechecking of `in` expressions. This is complicated because it

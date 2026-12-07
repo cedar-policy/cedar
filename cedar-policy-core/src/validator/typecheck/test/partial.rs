@@ -385,6 +385,44 @@ mod passes_empty_schema {
         .expect("Policy should parse.");
         assert_typechecks_partial_schema(p);
     }
+
+    #[test]
+    fn principal_has_tag() {
+        // Nothing is known about the tags of `principal`, so `hasTag` may be
+        // `true` and this is not an impossible policy.
+        assert_typecheck_warns_empty_schema(
+            parse_policy(
+                None,
+                r#"permit(principal, action, resource) when { principal.hasTag("foo") };"#,
+            )
+            .unwrap(),
+            [],
+        );
+    }
+
+    #[test]
+    fn literal_has_tag() {
+        assert_typecheck_warns_empty_schema(
+            parse_policy(
+                None,
+                r#"permit(principal, action, resource) when { User::"alice".hasTag("foo") };"#,
+            )
+            .unwrap(),
+            [],
+        );
+    }
+
+    #[test]
+    fn principal_get_tag() {
+        assert_typecheck_warns_empty_schema(
+            parse_policy(
+                None,
+                r#"permit(principal, action, resource) when { principal.hasTag("foo") && principal.getTag("foo") == "bar" };"#,
+            )
+            .unwrap(),
+            [],
+        );
+    }
 }
 
 mod fails_empty_schema {
@@ -438,6 +476,23 @@ mod fails_empty_schema {
                 Type::any_set(),
                 Type::primitive_long(),
                 Some(UnexpectedTypeHelp::TryUsingSingleContains),
+            )],
+        );
+    }
+
+    #[test]
+    fn type_error_after_has_tag() {
+        // `principal.hasTag("foo")` may be `true`, so the right operand of the
+        // `&&` must still be typechecked.
+        let src = r#"permit(principal, action, resource) when { principal.hasTag("foo") && 1.contains(principal.foo) };"#;
+        assert_typecheck_fails_empty_schema(
+            parse_policy(None, src).unwrap(),
+            [ValidationError::expected_type(
+                get_loc(src, "1"),
+                PolicyID::from_string("policy0"),
+                Type::any_set(),
+                Type::primitive_long(),
+                None,
             )],
         );
     }
@@ -637,6 +692,29 @@ mod passes_partial_schema {
         .expect("Policy should parse.");
         assert_typechecks_partial_schema(p);
     }
+}
+
+#[test]
+fn tags_on_undeclared_entity_type() {
+    // `Undeclared` is not in the partial schema, so its entities may have any
+    // tags, of any type.
+    let src = r#"permit(principal, action, resource) when { Undeclared::"a".hasTag("foo") && Undeclared::"a".getTag("foo") == "bar" };"#;
+    assert_partial_typecheck_warns(partial_schema_file(), parse_policy(None, src).unwrap(), []);
+}
+
+#[test]
+fn no_tags_on_declared_entity_type() {
+    // `User` is declared in the partial schema without tags, so `hasTag` is
+    // still known to be `false`.
+    let src = r#"permit(principal, action, resource) when { User::"alice".hasTag("foo") };"#;
+    assert_partial_typecheck_warns(
+        partial_schema_file(),
+        parse_policy(None, src).unwrap(),
+        [ValidationWarning::impossible_policy(
+            get_loc(src, src),
+            PolicyID::from_string("policy0"),
+        )],
+    );
 }
 
 mod fail_partial_schema {
