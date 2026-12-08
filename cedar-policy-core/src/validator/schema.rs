@@ -2725,6 +2725,22 @@ pub(crate) mod test {
         assert_matches!(schema.try_validate(), Ok(_));
     }
 
+    /// If the root `Action` type is uninhabited, there is nothing to shadow, even
+    /// when a namespace `Action` is inhabited and referenced.
+    #[test]
+    fn try_validate_accepts_namespace_action_tag_when_root_action_uninhabited() {
+        let schema = ValidatorSchema::new(
+            [entity_with(
+                "NS::E",
+                [],
+                Some(Type::named_entity_reference_from_str("NS::Action")),
+            )],
+            [external_action(r#"NS::Action::"b""#)],
+        );
+
+        assert_matches!(schema.try_validate(), Ok(_));
+    }
+
     /// Only the namespace of the declaring type is searched for `Action`, not its
     /// parent namespaces: `A::Action` does not hide the root `Action` in `A::B`.
     #[test]
