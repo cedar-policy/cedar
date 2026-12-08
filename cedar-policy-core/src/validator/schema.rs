@@ -1336,6 +1336,86 @@ impl ValidatorSchema {
         Ok(())
     }
 
+    /// Check that no type declared in a namespace `NS` refers to the root `Action`
+    /// type while `NS::Action` is also inhabited.
+    ///
+    /// The schema syntaxes resolve an unqualified `Action` inside `NS` to
+    /// `NS::Action` when that is defined. Action entity types are not covered by
+    /// the RFC 70 shadowing checks, so a reference to the root `Action` can
+    /// coexist with an inhabited `NS::Action`. Only schemas built from
+    /// fully-qualified names (e.g., protobuf) can contain such a reference, and
+    /// it changes meaning when printed and parsed again.
+    fn check_action_type_references_unambiguous(&self) -> std::result::Result<(), SchemaError> {
+        let action_types: HashSet<&InternalName> = self
+            .action_ids
+            .keys()
+            .map(|uid| uid.entity_type().name().as_ref())
+            .collect();
+        // Nothing to shadow unless root `Action` and some other action type are inhabited.
+        let Some(root_action) = action_types.iter().copied().find(|n| n.is_unqualified()) else {
+            return Ok(());
+        };
+        if action_types.len() == 1 {
+            return Ok(());
+        }
+
+        for (ety_name, ety) in &self.entity_types {
+            let mut roots: Vec<&Type> = ety
+                .attributes()
+                .iter()
+                .map(|(_, a)| &*a.attr_type)
+                .collect();
+            roots.extend(ety.tag_type());
+            Self::check_root_action_references_from(ety_name, roots, root_action, &action_types)?;
+        }
+        for (uid, action) in &self.action_ids {
+            if let Some(context) = action.context() {
+                Self::check_root_action_references_from(
+                    uid.entity_type(),
+                    vec![context],
+                    root_action,
+                    &action_types,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Check that the types `roots`, declared in the namespace of `owner`, do not
+    /// refer to `root_action` (the root `Action` type) while the `Action` type of
+    /// that namespace is in `action_types`.
+    fn check_root_action_references_from(
+        owner: &EntityType,
+        roots: Vec<&Type>,
+        root_action: &InternalName,
+        action_types: &HashSet<&InternalName>,
+    ) -> std::result::Result<(), SchemaError> {
+        let owner_name: &InternalName = owner.name().as_ref();
+        if owner_name.is_unqualified() {
+            return Ok(());
+        }
+        let namespace_action = InternalName::new(
+            root_action.basename().clone(),
+            owner_name.namespace_components().cloned(),
+            None,
+        );
+        let Some(&shadowing_def) = action_types.get(&namespace_action) else {
+            return Ok(());
+        };
+        let refers_to_root_action = TypeIterator::new(roots).any(|ty| {
+            matches!(ty, Type::Entity(EntityKind::Entity(lub))
+                if lub.iter().any(|e| e.name().as_ref() == root_action))
+        });
+        if refers_to_root_action {
+            return Err(TypeShadowingError {
+                shadowed_def: root_action.clone(),
+                shadowing_def: shadowing_def.clone(),
+            }
+            .into());
+        }
+        Ok(())
+    }
+
     /// Check that all the extension types appearing in the types of the schema are known extension
     /// types.
     fn check_extension_types_wf(&self) -> std::result::Result<(), SchemaError> {
@@ -1413,6 +1493,7 @@ impl ValidatorSchema {
     // which `check_for_undeclared` does not inspect).
     pub fn try_validate(mut self) -> std::result::Result<Self, SchemaError> {
         self.check_references_wf()?;
+        self.check_action_type_references_unambiguous()?;
         self.check_extension_types_wf()?;
         self.check_decls_wf()?;
         // Recompute transitive closure for entity types and actions
@@ -2507,6 +2588,226 @@ pub(crate) mod test {
             schema.try_validate(),
             Err(SchemaError::ActionEntityTypeDeclared(_))
         );
+    }
+
+    fn external_action(uid: &str) -> ValidatorActionId {
+        ValidatorActionId::new_external(uid.parse().unwrap(), [], None)
+    }
+
+    /// An entity type `ety` with the given attributes and tag type, and no ancestors.
+    fn entity_with(
+        ety: &str,
+        attrs: impl IntoIterator<Item = (&'static str, Type)>,
+        tag: Option<Type>,
+    ) -> ValidatorEntityType {
+        ValidatorEntityType::new_standard(
+            EntityType::from_normalized_str(ety).unwrap(),
+            [],
+            Attributes::with_attributes(
+                attrs.into_iter().map(|(name, ty)| {
+                    (name.into(), AttributeType::required_attribute(Arc::new(ty)))
+                }),
+            ),
+            OpenTag::ClosedAttributes,
+            tag,
+            None,
+        )
+    }
+
+    /// Cedar text cannot express a schema like
+    /// `action "a"; namespace NS { entity E tags Action; action "b"; }` where the
+    /// tag has the root `Action` type: the `Action` in `NS` is `NS::Action`.
+    /// `try_validate` must reject it.
+    #[test]
+    fn try_validate_rejects_root_action_tag_shadowed_by_namespace_action() {
+        let schema = ValidatorSchema::new(
+            [entity_with(
+                "NS::E",
+                [],
+                Some(Type::named_entity_reference_from_str("Action")),
+            )],
+            [
+                external_action(r#"Action::"a""#),
+                external_action(r#"NS::Action::"b""#),
+            ],
+        );
+
+        let err = schema.try_validate().unwrap_err();
+        assert_matches!(&err, SchemaError::TypeShadowing(e) => {
+            assert_eq!(e.shadowed_def.to_string(), "Action");
+            assert_eq!(e.shadowing_def.to_string(), "NS::Action");
+        });
+    }
+
+    /// Like `try_validate_rejects_root_action_tag_shadowed_by_namespace_action`, but
+    /// for an attribute, and in a nested namespace.
+    #[test]
+    fn try_validate_rejects_root_action_attribute_shadowed_by_namespace_action() {
+        let schema = ValidatorSchema::new(
+            [entity_with(
+                "A::B::E",
+                [(
+                    "last_action",
+                    Type::named_entity_reference_from_str("Action"),
+                )],
+                None,
+            )],
+            [
+                external_action(r#"Action::"a""#),
+                external_action(r#"A::B::Action::"b""#),
+            ],
+        );
+
+        assert_matches!(schema.try_validate(), Err(SchemaError::TypeShadowing(_)));
+    }
+
+    /// The reference can be anywhere in the type, such as in `{ actions: Set<Action> }`.
+    #[test]
+    fn try_validate_rejects_root_action_nested_in_attribute_shadowed_by_namespace_action() {
+        let root_action = Type::named_entity_reference_from_str("Action");
+        let nested = Type::record_with_required_attributes(
+            [("actions".into(), Arc::new(Type::set(Arc::new(root_action))))],
+            OpenTag::ClosedAttributes,
+        );
+        let schema = ValidatorSchema::new(
+            [entity_with("NS::E", [("nested", nested)], None)],
+            [
+                external_action(r#"Action::"a""#),
+                external_action(r#"NS::Action::"b""#),
+            ],
+        );
+
+        assert_matches!(schema.try_validate(), Err(SchemaError::TypeShadowing(_)));
+    }
+
+    /// The context of an action declared in `NS` is in `NS`, so a context attribute
+    /// of type `Action` cannot refer to the root `Action` when `NS::Action` exists.
+    #[test]
+    fn try_validate_rejects_root_action_context_shadowed_by_namespace_action() {
+        let context = Type::record_with_required_attributes(
+            [(
+                "last_action".into(),
+                Arc::new(Type::named_entity_reference_from_str("Action")),
+            )],
+            OpenTag::ClosedAttributes,
+        );
+        let schema = ValidatorSchema::new(
+            [],
+            [
+                external_action(r#"Action::"a""#),
+                ValidatorActionId::new_defined(
+                    r#"NS::Action::"b""#.parse().unwrap(),
+                    [],
+                    [],
+                    [],
+                    context,
+                    None,
+                ),
+            ],
+        );
+
+        assert_matches!(schema.try_validate(), Err(SchemaError::TypeShadowing(_)));
+    }
+
+    /// A tag of the root `Action` type is fine if the namespace has no actions: the
+    /// text syntax resolves `Action` to the root `Action`.
+    #[test]
+    fn try_validate_accepts_root_action_tag_when_namespace_action_uninhabited() {
+        let schema = ValidatorSchema::new(
+            [entity_with(
+                "NS::E",
+                [],
+                Some(Type::named_entity_reference_from_str("Action")),
+            )],
+            [external_action(r#"Action::"a""#)],
+        );
+
+        assert_matches!(schema.try_validate(), Ok(_));
+    }
+
+    /// If the root `Action` type is uninhabited, there is nothing to shadow, even
+    /// when a namespace `Action` is inhabited and referenced.
+    #[test]
+    fn try_validate_accepts_namespace_action_tag_when_root_action_uninhabited() {
+        let schema = ValidatorSchema::new(
+            [entity_with(
+                "NS::E",
+                [],
+                Some(Type::named_entity_reference_from_str("NS::Action")),
+            )],
+            [external_action(r#"NS::Action::"b""#)],
+        );
+
+        assert_matches!(schema.try_validate(), Ok(_));
+    }
+
+    /// Only the namespace of the declaring type is searched for `Action`, not its
+    /// parent namespaces: `A::Action` does not hide the root `Action` in `A::B`.
+    #[test]
+    fn try_validate_accepts_root_action_tag_when_only_parent_namespace_action_inhabited() {
+        let schema = ValidatorSchema::new(
+            [entity_with(
+                "A::B::E",
+                [],
+                Some(Type::named_entity_reference_from_str("Action")),
+            )],
+            [
+                external_action(r#"Action::"a""#),
+                external_action(r#"A::Action::"b""#),
+            ],
+        );
+
+        assert_matches!(schema.try_validate(), Ok(_));
+    }
+
+    /// A type in the root namespace has no namespace `Action` to be shadowed by.
+    #[test]
+    fn try_validate_accepts_root_action_tag_from_root_namespace() {
+        let schema = ValidatorSchema::new(
+            [entity_with(
+                "E",
+                [],
+                Some(Type::named_entity_reference_from_str("Action")),
+            )],
+            [
+                external_action(r#"Action::"a""#),
+                external_action(r#"NS::Action::"b""#),
+            ],
+        );
+
+        assert_matches!(schema.try_validate(), Ok(_));
+    }
+
+    /// Qualified names are not resolved against the enclosing namespace, so a
+    /// reference to `NS::Action` or `P::Action` from `NS` is unambiguous even if
+    /// both exist. The schema must also survive printing and parsing.
+    #[test]
+    fn try_validate_accepts_qualified_action_references_and_round_trips() {
+        for tag in ["NS::Action", "P::Action"] {
+            let schema = ValidatorSchema::new(
+                [entity_with(
+                    "NS::E",
+                    [],
+                    Some(Type::named_entity_reference_from_str(tag)),
+                )],
+                [
+                    external_action(r#"Action::"a""#),
+                    external_action(r#"NS::Action::"b""#),
+                    external_action(r#"P::Action::"c""#),
+                ],
+            )
+            .try_validate()
+            .unwrap();
+
+            let text = schema.to_cedar_schema().unwrap();
+            let (reparsed, _) =
+                ValidatorSchema::from_cedarschema_str(&text, Extensions::all_available()).unwrap();
+            let ety = EntityType::from_normalized_str("NS::E").unwrap();
+            assert_eq!(
+                reparsed.get_entity_type(&ety).unwrap().tag_type(),
+                schema.get_entity_type(&ety).unwrap().tag_type(),
+            );
+        }
     }
 
     /// An `Action` reference with no declared action is uninhabited, so `try_validate`
