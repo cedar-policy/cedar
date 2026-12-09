@@ -4560,17 +4560,14 @@ impl Policy {
     /// Policy formatting can be done through the Cedar policy CLI or
     /// the `cedar-policy-formatter` crate.
     pub fn to_cedar(&self) -> Option<String> {
+        if !self.is_static() {
+            return None;
+        }
         match &self.lossless {
             LosslessPolicy::Empty | LosslessPolicy::Est(_) | LosslessPolicy::Pst(_) => {
                 has_cedar_syntax(self.ast.template()).then(|| self.ast.to_string())
             }
-            LosslessPolicy::Text { text, slots } => {
-                if slots.is_empty() {
-                    Some(text.clone())
-                } else {
-                    None
-                }
-            }
+            LosslessPolicy::Text { text, .. } => Some(text.clone()),
         }
     }
 
