@@ -52,53 +52,9 @@ impl FromStr for Decimal {
     type Err = DecimalError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.split(".").collect::<Vec<&str>>() {
-            #[expect(
-                clippy::indexing_slicing,
-                reason = "List of length 2 can be indexed by 0"
-            )]
-            list if list.len() == 2 && list[0] == "-" => {
-                Err(DecimalError::ParseError(s.to_string()))
-            }
-            #[expect(
-                clippy::indexing_slicing,
-                reason = "List of length 2 can be indexed by 0 or 1"
-            )]
-            list if list.len() == 2 => {
-                let left = list[0];
-                let right = list[1];
-                let rlen = right.len();
-                if 0 < rlen && rlen <= DECIMAL_DIGITS as usize {
-                    // The Lean code uses `toNat` which handles a `-` after the decimal point.
-                    // We parse into `u32` to achieve the same effect.
-                    match (left.parse::<i128>(), right.parse::<u32>()) {
-                        (Ok(l), Ok(r)) => {
-                            let l_prime = l * 10_i128.pow(DECIMAL_DIGITS);
-                            #[expect(
-                                clippy::unwrap_used,
-                                reason = "cannot panic as we previously checked that rlen is between 0 and 4."
-                            )]
-                            let rlen_u32: u32 = rlen.try_into().unwrap();
-                            let r: i128 = r.into();
-                            let r_prime = r * 10_i128.pow(DECIMAL_DIGITS - rlen_u32);
-                            let i = if !left.starts_with("-") {
-                                l_prime + r_prime
-                            } else {
-                                l_prime - r_prime
-                            };
-                            match i.try_into() {
-                                Ok(i) => Ok(Decimal(i)),
-                                Err(_) => Err(DecimalError::ParseError(s.to_string())),
-                            }
-                        }
-                        (_, _) => Err(DecimalError::ParseError(s.to_string())),
-                    }
-                } else {
-                    Err(DecimalError::ParseError(s.to_string()))
-                }
-            }
-            _ => Err(DecimalError::ParseError(s.to_string())),
-        }
+        cedar_policy_core::extensions::decimal::parse_decimal(s)
+            .map(Decimal)
+            .map_err(|_| DecimalError::ParseError(s.to_string()))
     }
 }
 
@@ -148,6 +104,9 @@ mod tests {
     fn tests_for_invalid_strings() {
         test_invalid("1.x", "invalid characters");
         test_invalid("1.-2", "invalid use of -");
+        test_invalid("+1.0", "leading + sign");
+        test_invalid("1.+2", "invalid use of +");
+        test_invalid("0.\u{0661}", "non-ASCII digit");
         test_invalid("12", "no decimal point");
         test_invalid(".12", "no integer part");
         test_invalid("-.12", "no integer part");

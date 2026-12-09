@@ -233,6 +233,15 @@ impl std::str::FromStr for IPAddr {
     }
 }
 
+/// Parse an IP address or CIDR string into `(std::net::IpAddr, prefix_len)`.
+///
+/// This is public only so that `cedar-policy-symcc` can share the exact same
+/// parsing logic as the evaluator; it is not part of the Cedar API.
+#[doc(hidden)]
+pub fn parse_ipaddr(s: &str) -> Result<(std::net::IpAddr, u8), String> {
+    IPAddr::from_str(s).map(|ip| (ip.addr, ip.prefix))
+}
+
 impl std::fmt::Display for IPAddr {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}/{}", self.addr, self.prefix)
