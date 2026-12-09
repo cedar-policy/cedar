@@ -27,7 +27,7 @@ use crate::parser::Node;
 use linked_hash_map::LinkedHashMap;
 use serde::{Deserialize, Serialize};
 use serde_with::serde_as;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Serde JSON structure for a policy set in the EST format
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -133,6 +133,7 @@ impl PolicySet {
         depth_limit: Option<usize>,
     ) -> Result<ast::PolicySet, PolicySetFromJsonError> {
         let mut ast_pset = ast::PolicySet::default();
+        let template_ids: HashSet<PolicyID> = self.templates.keys().cloned().collect();
 
         for (id, policy) in self.static_policies {
             let ast = policy.try_into_ast_policy_with_depth_limit(Some(id), depth_limit)?;
@@ -151,6 +152,11 @@ impl PolicySet {
             values,
         } in self.template_links
         {
+            // The AST stores each static policy as a template too, so check
+            // that the id names a template before linking against it.
+            if !template_ids.contains(&template_id) {
+                return Err(ast::LinkingError::NoSuchTemplate { id: template_id }.into());
+            }
             ast_pset.link(template_id, new_id, values)?;
         }
 

@@ -7702,6 +7702,38 @@ mod policy_set_est_tests {
     }
 
     #[test]
+    fn test_est_policyset_decoding_link_to_static_policy() {
+        let value = serde_json::json!({
+            "staticPolicies": {
+                "policy1": {
+                    "effect": "permit",
+                    "principal": { "op": "all" },
+                    "action": { "op": "all" },
+                    "resource": { "op": "all" },
+                    "conditions": []
+                }
+            },
+            "templates": {},
+            "templateLinks": [
+                {
+                    "newId": "link",
+                    "templateId": "policy1",
+                    "values": {}
+                }
+            ]
+        });
+
+        let err = PolicySet::from_json_value(value).unwrap_err();
+        expect_err(
+            "",
+            &Report::new(err),
+            &ExpectedErrorMessageBuilder::error("unable to link template")
+                .source("failed to find a template with id `policy1`")
+                .build(),
+        );
+    }
+
+    #[test]
     fn test_est_policyset_decoding_templates_bad_extra_vals() {
         let value = serde_json::json!({
             "staticPolicies": {
