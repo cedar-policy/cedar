@@ -52,6 +52,8 @@ Cedar Language Version: TBD
   namespace `NS` that also defines actions. Cedar schema text and JSON
   resolve such a reference to `NS::Action`, so the schema changed meaning when printed and parsed again (#2745).
   `Schema::schema_link` also refuses a link that would produce such a schema.
+- `PolicySet::from_json_value` and the other `PolicySet::from_json_*` functions no longer panic when a template link's
+  `templateId` names a static policy. They return a linking error instead.
 
 ## [4.15.0] - 2026-11-16
 
