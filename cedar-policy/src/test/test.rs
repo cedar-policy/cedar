@@ -9685,6 +9685,32 @@ permit(
         assert_eq!(pset.to_cedar(), None);
     }
 
+    #[test]
+    fn json_template_linked_is_none() {
+        let pset = PolicySet::from_json_value(serde_json::json!({
+            "staticPolicies": {},
+            "templates": {
+                "template": {
+                    "effect": "permit",
+                    "principal": { "op": "==", "slot": "?principal" },
+                    "action": { "op": "All" },
+                    "resource": { "op": "All" },
+                    "conditions": []
+                }
+            },
+            "templateLinks": [{
+                "templateId": "template",
+                "newId": "Link1",
+                "values": { "?principal": { "type": "User", "id": "Joe" } }
+            }]
+        }))
+        .unwrap();
+
+        let linked_policy = pset.policy(&PolicyId::new("Link1")).unwrap();
+        assert_eq!(linked_policy.to_cedar(), None);
+        assert_eq!(pset.to_cedar(), None);
+    }
+
     /// The JSON policy from #2116. Policy JSON doesn't distinguish function
     /// and method calls, so this parses, but `offset` is a method and there is
     /// no Cedar syntax for a method call without a receiver.
@@ -10340,6 +10366,7 @@ mod pst_api {
         assert_eq!(p.template_id().unwrap().to_string(), "t1");
         // other representations
         p.to_json().expect("json should succeed");
+        assert_eq!(p.to_cedar(), None);
     }
 
     // --- Policy::to_pst / try_into_pst ---
