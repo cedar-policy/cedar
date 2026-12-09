@@ -29,6 +29,16 @@ The following example assumes that you have set the following environment variab
 CVC5=<path to cvc5 1.3.1 executable>
 ```
 
+### Solver versions
+
+For `cedar-policy-symcc` 0.9.0, we recommend cvc5 1.3.1. The standard
+Cedar test suite runs against that version in CI.
+
+The solver benchmark also exercises cvc5 1.2.1 and 1.4.2 on the Cedar
+example policies. cvc5 1.2.1 is the oldest version in this comparison.
+The benchmark reports median end-to-end times across three serial runs
+per version on the same CI runner.
+
 ## Example
 
 To verify that a policy set does not always allow every well-formed request:
