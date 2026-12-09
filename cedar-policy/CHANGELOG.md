@@ -16,6 +16,10 @@ Cedar Language Version: TBD
 
 ### Added
 
+- Implemented [RFC 104](https://github.com/cedar-policy/rfcs/pull/104), adding
+  a human-readable Cedar syntax for entity data under the experimental flag `cedar-entity-syntax`.
+  Adds `Entities::from_cedar_str()` and `Entities::to_cedar_string()` APIs, and `--entities-format cedar`
+  CLI option. (#2478)
 - Implemented [RFC 71 (trailing commas)](https://github.com/cedar-policy/rfcs/blob/main/text/0071-trailing-commas.md)
   for bracketed lists in the Cedar schema syntax: entity type lists (`in [A, B,]`, `principal: [A, B,]`),
   action parent lists (`in ["a", "b",]`) and enum choices (`enum ["a", "b",]`). (#1605)
