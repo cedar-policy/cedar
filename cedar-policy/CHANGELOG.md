@@ -54,6 +54,8 @@ Cedar Language Version: TBD
   `Schema::schema_link` also refuses a link that would produce such a schema.
 - The error for a `datetime` string with an out-of-range UTC offset shows the offset as written, such as `-0960`.
   It used to drop the sign and leading zeros and print `960`.
+- Parse errors for invalid record keys and `like` patterns preserve the expression's syntax in
+  the message and source span. For example, `principal like -1` shows `-1` (#1093).
 
 ## [4.15.0] - 2026-11-16
 
