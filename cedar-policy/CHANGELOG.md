@@ -38,6 +38,9 @@ Cedar Language Version: TBD
 
 ### Fixed
 
+- For the experimental `tpe` feature, fixed `TpeResponse::reauthorize` (and other uses of TPE residuals) giving the
+  wrong decision when a policy or entity contains an IPv4-mapped IPv6 address such as `::ffff:ff00:1`. The residual
+  policy used mixed notation (`::ffff:255.0.0.1`), which `ip()` rejects, so the policy errored and was skipped (#2743).
 - The validator now rejects a template-linked policy whose slot is filled with an entity of an enumerated entity type
   but an eid that is not one of the declared choices, as it already does for the equivalent static policy. Such a link
   would have been reported as a warning, and results in a policy that never applies (#2715).
