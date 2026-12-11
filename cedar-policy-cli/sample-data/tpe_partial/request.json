@@ -1,0 +1,9 @@
+{
+  "principal_type": "User",
+  "principal_eid": "Alice",
+  "action": "Action::\"Read\"",
+  "resource_type": "Document",
+  "context": {
+    "mfa": { "__extn": { "fn": "partial", "arg": "absent" } }
+  }
+}
