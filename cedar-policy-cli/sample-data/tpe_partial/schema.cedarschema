@@ -1,0 +1,18 @@
+entity User = {
+  "name": String,
+  "nickname"?: String,
+};
+
+entity Document;
+
+action View appliesTo {
+  principal: [User],
+  resource: [Document],
+  context: { }
+};
+
+action Read appliesTo {
+  principal: [User],
+  resource: [Document],
+  context: { "mfa"?: Bool }
+};
