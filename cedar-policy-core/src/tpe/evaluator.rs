@@ -525,7 +525,7 @@ impl Evaluator<'_> {
             return Cow::Owned(AttrState::Unknown);
         };
         match entity.attrs() {
-            Some(attrs) => attrs.resolve_attr(attr, et.attributes()),
+            Some(attrs) => Cow::Borrowed(attrs.attr(attr)),
             // The entity exists, so the schema still tells us what its attributes must be, exactly
             // as for a known but empty partial record.
             None => Cow::Owned(AttrState::from_declared(et.attributes().get_attr(attr))),
@@ -547,12 +547,8 @@ impl Evaluator<'_> {
     /// What we know about an attribute of a residual
     fn attr_state_at(&self, r: &Residual, attr: &str) -> Cow<'_, AttrState> {
         match self.residual_attr_state(r).as_ref() {
-            AttrState::PartialRecord(rec) => match r.ty() {
-                Type::Record { attrs, .. } => {
-                    Cow::Owned(rec.resolve_attr(attr, attrs).into_owned())
-                }
-                _ => Cow::Owned(AttrState::Unknown),
-            },
+            // Records reaching the evaluator have been closed against the schema.
+            AttrState::PartialRecord(rec) => Cow::Owned(rec.attr(attr).clone()),
             AttrState::Value(v) => {
                 if let Ok(record) = v.get_as_record() {
                     match record.get(attr) {
