@@ -95,12 +95,10 @@ impl Evaluator<'_> {
                     mk_residual(ResidualKind::Var(Var::Resource))
                 }
             }
-            ResidualKind::Var(Var::Context) => match self.request.context() {
-                Some(context) => {
-                    context.to_residual(r.ty(), || mk_residual(ResidualKind::Var(Var::Context)))
-                }
-                None => mk_residual(ResidualKind::Var(Var::Context)),
-            },
+            ResidualKind::Var(Var::Context) => self
+                .request
+                .context()
+                .to_residual(r.ty(), || mk_residual(ResidualKind::Var(Var::Context))),
             ResidualKind::And { left, right } => {
                 let left = self.interpret(left);
                 match &left {
@@ -511,8 +509,7 @@ impl Evaluator<'_> {
         }
     }
 
-    /// Lookup the partial information available for an entity's attribute, accounting for what is
-    /// known in the entity data and what we can infer from the type.
+    /// What the store says about `uid`'s attribute `attr`.
     fn entity_attr(&self, uid: &EntityUID, attr: &str) -> Cow<'_, AttrState> {
         if self.schema.get_action_id(uid).is_some() {
             return Cow::Owned(AttrState::Absent);
@@ -521,15 +518,8 @@ impl Evaluator<'_> {
         let Some(entity) = self.entities.get(uid) else {
             return Cow::Owned(AttrState::Unknown);
         };
-        let Some(et) = self.schema.get_entity_type(uid.entity_type()) else {
-            return Cow::Owned(AttrState::Unknown);
-        };
-        match entity.attrs() {
-            Some(attrs) => Cow::Borrowed(attrs.attr(attr)),
-            // The entity exists, so the schema still tells us what its attributes must be, exactly
-            // as for a known but empty partial record.
-            None => Cow::Owned(AttrState::from_declared(et.attributes().get_attr(attr))),
-        }
+        // The entity's attributes were closed against the schema when it was constructed.
+        Cow::Borrowed(entity.attrs().attr(attr))
     }
 
     /// Lookup the partial information available for an entity's tag
@@ -581,10 +571,9 @@ impl Evaluator<'_> {
             Residual::Error(_) => Cow::Owned(AttrState::Unknown),
             Residual::Partial { kind, .. } => match kind {
                 // The context always exists, even when its value is unknown.
-                ResidualKind::Var(Var::Context) => match self.request.context() {
-                    Some(context) => Cow::Owned(AttrState::PartialRecord(context.clone())),
-                    None => Cow::Owned(AttrState::Present),
-                },
+                ResidualKind::Var(Var::Context) => {
+                    Cow::Owned(AttrState::PartialRecord(self.request.context().clone()))
+                }
                 ResidualKind::GetAttr { expr, attr } => self.attr_state_at(expr, attr),
                 ResidualKind::BinaryApp {
                     op: BinaryOp::GetTag,
@@ -818,7 +807,7 @@ mod tests {
             parse_partial_euid(r#"User::"foo""#),
             r#"Action::"get""#.parse().unwrap(),
             parse_partial_euid("Document"),
-            None,
+            PartialRecord::unknown(),
             &schema(),
         )
         .unwrap()
@@ -876,10 +865,10 @@ mod tests {
             interpret_typed_str_to_str("action"),
             @r#"Action::"get""#
         );
-        // context is always unknown
+        // the context type has no attributes, so even an unknown context is `{}`
         assert_snapshot!(
             interpret_typed_str_to_str("context"),
-            @"context"
+            @"{}"
         );
     }
 
@@ -1145,7 +1134,7 @@ mod tests {
             parse_partial_euid("User"),
             r#"Action::"a""#.parse().unwrap(),
             parse_partial_euid(r#"E::"""#),
-            None,
+            PartialRecord::unknown(),
             &schema,
         )
         .unwrap();
@@ -1212,7 +1201,7 @@ mod tests {
             parse_partial_euid("E"),
             r#"Action::"a""#.parse().unwrap(),
             parse_partial_euid("E"),
-            None,
+            PartialRecord::unknown(),
             &schema,
         )
         .unwrap();
@@ -1255,7 +1244,7 @@ mod tests {
             parse_partial_euid("E"),
             r#"Action::"a""#.parse().unwrap(),
             parse_partial_euid(r#"E::"""#),
-            None,
+            PartialRecord::unknown(),
             &schema,
         )
         .unwrap();
@@ -1365,7 +1354,7 @@ mod tests {
             parse_partial_euid(r#"E::"""#),
             r#"Action::"get""#.parse().unwrap(),
             parse_partial_euid("E"),
-            None,
+            PartialRecord::unknown(),
             &schema,
         )
         .unwrap();
@@ -1433,7 +1422,7 @@ mod tests {
             parse_partial_euid(r#"E::"""#),
             r#"Action::"get""#.parse().unwrap(),
             parse_partial_euid("E"),
-            None,
+            PartialRecord::unknown(),
             &schema,
         )
         .unwrap();
@@ -1502,7 +1491,7 @@ mod tests {
             parse_partial_euid("E"),
             r#"Action::"get""#.parse().unwrap(),
             parse_partial_euid(r#"User::"""#),
-            None,
+            PartialRecord::unknown(),
             &schema,
         )
         .unwrap();
@@ -1621,7 +1610,7 @@ mod tests {
             parse_partial_euid("E"),
             r#"Action::"get""#.parse().unwrap(),
             parse_partial_euid(r#"User::"""#),
-            None,
+            PartialRecord::unknown(),
             &schema,
         )
         .unwrap();
@@ -1859,9 +1848,9 @@ mod tests {
             entities,
             PartialEntity::new(
                 r#"E::"absent""#.parse().unwrap(),
-                Some(PartialRecord::from_iter([("s".into(), AttrState::Absent)])),
+                PartialRecord::from_iter([("s".into(), AttrState::Absent)]),
                 Some(HashSet::new()),
-                Some(PartialRecord::new()),
+                PartialRecord::unknown(),
                 &schema,
             )
             .unwrap(),
@@ -1871,7 +1860,7 @@ mod tests {
             parse_partial_euid("E"),
             r#"Action::"get""#.parse().unwrap(),
             parse_partial_euid("User"),
-            None,
+            PartialRecord::unknown(),
             &schema,
         )
         .unwrap();
@@ -1931,7 +1920,7 @@ mod tests {
             parse_partial_euid("User"),
             r#"Action::"get""#.parse().unwrap(),
             parse_partial_euid(r#"Doc"#),
-            None,
+            PartialRecord::unknown(),
             &schema,
         )
         .unwrap();
@@ -2155,7 +2144,7 @@ mod tests {
             parse_partial_euid("User"),
             r#"Action::"get""#.parse().unwrap(),
             parse_partial_euid(r#"E0::"e""#),
-            None,
+            PartialRecord::unknown(),
             &schema,
         )
         .unwrap();
@@ -2227,7 +2216,7 @@ mod tests {
             parse_partial_euid("User"),
             r#"Action::"get""#.parse().unwrap(),
             parse_partial_euid(r#"E::"""#),
-            None,
+            PartialRecord::unknown(),
             &schema,
         )
         .unwrap();
@@ -2276,7 +2265,7 @@ mod tests {
                 parse_partial_euid("User"),
                 r#"Action::"get""#.parse().unwrap(),
                 parse_partial_euid(r#"E::"""#),
-                None,
+                PartialRecord::unknown(),
                 schema,
             )
             .unwrap()
@@ -2307,7 +2296,7 @@ mod tests {
             parse_partial_euid("User"),
             r#"Action::"get""#.parse().unwrap(),
             parse_partial_euid(r#"E::"""#),
-            None,
+            PartialRecord::unknown(),
             &schema,
         )
         .unwrap();
@@ -2337,7 +2326,7 @@ mod tests {
             parse_partial_euid("User"),
             r#"Action::"get""#.parse().unwrap(),
             parse_partial_euid(r#"E::"resource""#),
-            None,
+            PartialRecord::unknown(),
             &schema,
         )
         .unwrap();
@@ -2460,7 +2449,7 @@ mod tests {
             parse_partial_euid("User"),
             r#"Action::"get""#.parse().unwrap(),
             parse_partial_euid("Unrelated"),
-            None,
+            PartialRecord::unknown(),
             &schema,
         )
         .unwrap();
@@ -2504,7 +2493,7 @@ mod tests {
             parse_partial_euid("App::E"),
             r#"App::Action::"view""#.parse().unwrap(),
             parse_partial_euid("App::E"),
-            None,
+            PartialRecord::unknown(),
             &schema,
         )
         .unwrap();
@@ -2567,7 +2556,7 @@ mod tests {
             parse_partial_euid("App::User"),
             r#"App::Action::"view""#.parse().unwrap(),
             parse_partial_euid("App::Doc"),
-            None,
+            PartialRecord::unknown(),
             &schema,
         )
         .unwrap();
@@ -2655,7 +2644,7 @@ mod tests {
             parse_partial_euid("User"),
             r#"Action::"get""#.parse().unwrap(),
             parse_partial_euid(r#"E::"resource""#),
-            None,
+            PartialRecord::unknown(),
             &schema,
         )
         .unwrap();
@@ -2684,12 +2673,9 @@ mod tests {
             entities,
             PartialEntity::new(
                 r#"User::"absent_tag""#.parse().unwrap(),
-                Some(PartialRecord::new()),
+                PartialRecord::unknown(),
                 Some(HashSet::new()),
-                Some(PartialRecord::from_iter([(
-                    "gone".into(),
-                    AttrState::Absent,
-                )])),
+                PartialRecord::from_iter([("gone".into(), AttrState::Absent)]),
                 &schema,
             )
             .unwrap(),
@@ -2835,7 +2821,7 @@ mod tests {
             parse_partial_euid("User"),
             r#"Action::"get""#.parse().unwrap(),
             parse_partial_euid(r#"E::"""#),
-            None,
+            PartialRecord::unknown(),
             &schema,
         )
         .unwrap();
@@ -2873,7 +2859,7 @@ mod tests {
             parse_partial_euid("User"),
             r#"Action::"get""#.parse().unwrap(),
             parse_partial_euid("E"),
-            None,
+            PartialRecord::unknown(),
             &schema,
         )
         .unwrap();
@@ -3011,7 +2997,7 @@ mod tests {
             parse_partial_euid("User"),
             r#"Action::"get""#.parse().unwrap(),
             parse_partial_euid(r#"E::"""#),
-            None,
+            PartialRecord::unknown(),
             &schema,
         )
         .unwrap();
@@ -3055,7 +3041,7 @@ mod tests {
             parse_partial_euid("User"),
             r#"Action::"get""#.parse().unwrap(),
             parse_partial_euid(r#"E::"""#),
-            None,
+            PartialRecord::unknown(),
             &schema,
         )
         .unwrap();
@@ -3099,7 +3085,7 @@ mod tests {
             parse_partial_euid("User"),
             r#"Action::"get""#.parse().unwrap(),
             parse_partial_euid(r#"E::"""#),
-            None,
+            PartialRecord::unknown(),
             &schema,
         )
         .unwrap();
@@ -3145,7 +3131,7 @@ mod tests {
             parse_partial_euid("User"),
             r#"Action::"get""#.parse().unwrap(),
             parse_partial_euid(r#"E::"""#),
-            None,
+            PartialRecord::unknown(),
             &schema,
         )
         .unwrap();

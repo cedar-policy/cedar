@@ -298,18 +298,23 @@ pub struct PartialEntity(pub(crate) tpe::entities::PartialEntity);
 
 impl PartialEntity {
     /// Construct a [`PartialEntity`]
+    ///
+    /// `attrs` and `tags` give the known attributes and tags. A declared attribute that `attrs`
+    /// does not list is filled in from the schema: present if it is required and unknown if it is
+    /// optional. A tag that `tags` does not list is unknown. `ancestors` is `None` if the
+    /// ancestors are unknown.
     pub fn new(
         uid: EntityUid,
-        attrs: Option<BTreeMap<SmolStr, RestrictedExpression>>,
+        attrs: BTreeMap<SmolStr, RestrictedExpression>,
         ancestors: Option<HashSet<EntityUid>>,
-        tags: Option<BTreeMap<SmolStr, RestrictedExpression>>,
+        tags: BTreeMap<SmolStr, RestrictedExpression>,
         schema: &Schema,
     ) -> Result<Self, PartialEntityError> {
         Ok(Self(tpe::entities::PartialEntity::new(
             uid.0,
-            attrs.map(Self::concrete_attr_map_to_partial).transpose()?,
+            Self::concrete_attr_map_to_partial(attrs)?,
             ancestors.map(|s| s.into_iter().map(|e| e.0).collect()),
-            tags.map(Self::concrete_attr_map_to_partial).transpose()?,
+            Self::concrete_attr_map_to_partial(tags)?,
             &schema.0,
         )?))
     }
@@ -986,24 +991,18 @@ mod tpe_tests {
         .unwrap();
         PartialEntity::new(
             r#"A::"foo""#.parse().unwrap(),
-            None,
+            BTreeMap::new(),
             Some(HashSet::from_iter([r#"B::"b""#.parse().unwrap()])),
-            Some(BTreeMap::from_iter([(
-                "".into(),
-                RestrictedExpression::new_long(1),
-            )])),
+            BTreeMap::from_iter([("".into(), RestrictedExpression::new_long(1))]),
             &schema,
         )
         .unwrap();
         assert_matches!(
             PartialEntity::new(
                 r#"A::"foo""#.parse().unwrap(),
-                None,
+                BTreeMap::new(),
                 Some(HashSet::from_iter([r#"C::"c""#.parse().unwrap()])),
-                Some(BTreeMap::from_iter([(
-                    "".into(),
-                    RestrictedExpression::new_long(1)
-                )])),
+                BTreeMap::from_iter([("".into(), RestrictedExpression::new_long(1))]),
                 &schema
             ),
             Err(PartialEntityError::Entities(EntitiesError::Validation(_)))
@@ -1012,12 +1011,9 @@ mod tpe_tests {
         assert_matches!(
             PartialEntity::new(
                 r#"A::"foo""#.parse().unwrap(),
-                None,
+                BTreeMap::new(),
                 Some(HashSet::from_iter([r#"B::"b""#.parse().unwrap()])),
-                Some(BTreeMap::from_iter([(
-                    "".into(),
-                    RestrictedExpression::new_bool(true)
-                )])),
+                BTreeMap::from_iter([("".into(), RestrictedExpression::new_bool(true))]),
                 &schema
             ),
             Err(PartialEntityError::Entities(EntitiesError::Validation(_)))
@@ -1026,12 +1022,12 @@ mod tpe_tests {
         assert_matches!(
             PartialEntity::new(
                 r#"A::"foo""#.parse().unwrap(),
-                None,
+                BTreeMap::new(),
                 Some(HashSet::from_iter([r#"B::"b""#.parse().unwrap()])),
-                Some(BTreeMap::from_iter([(
+                BTreeMap::from_iter([(
                     "".into(),
                     RestrictedExpression::from_str(r#"decimal("bogus")"#).unwrap()
-                )])),
+                )]),
                 &schema
             ),
             Err(PartialEntityError::Evaluation(_))
@@ -1060,15 +1056,15 @@ mod tpe_tests {
             let schema = schema();
             PartialEntity::new(
                 r#"Movie::"foo""#.parse().unwrap(),
+                BTreeMap::new(),
                 None,
-                None,
-                None,
+                BTreeMap::new(),
                 &schema,
             )
             .unwrap();
             PartialEntity::new(
                 r#"Show::"foo""#.parse().unwrap(),
-                Some(BTreeMap::from_iter([
+                BTreeMap::from_iter([
                     ("isFree".into(), RestrictedExpression::new_bool(true)),
                     (
                         "releaseDate".into(),
@@ -1078,9 +1074,9 @@ mod tpe_tests {
                         "isEarlyAccess".into(),
                         RestrictedExpression::new_bool(false),
                     ),
-                ])),
+                ]),
                 None,
-                None,
+                BTreeMap::new(),
                 &schema,
             )
             .unwrap();
@@ -1088,21 +1084,21 @@ mod tpe_tests {
             assert_matches!(
                 PartialEntity::new(
                     r#"Show::"foo""#.parse().unwrap(),
-                    Some(BTreeMap::from_iter([
+                    BTreeMap::from_iter([
                         ("isFree".into(), RestrictedExpression::new_bool(true)),
                         (
                             "isEarlyAccess".into(),
                             RestrictedExpression::new_bool(false)
                         ),
-                    ])),
+                    ]),
                     None,
-                    None,
+                    BTreeMap::new(),
                     &schema
                 ),
                 // Applying the schema closes the record, filling in the omitted required
                 // `releaseDate` as `Present`.
                 Ok(e) => {
-                    let attrs = e.0.attrs().unwrap();
+                    let attrs = e.0.attrs();
                     assert_eq!(attrs.attr("isFree"), &AttrState::Value(true.into()));
                     assert_eq!(attrs.attr("isEarlyAccess"), &AttrState::Value(false.into()));
                     assert_eq!(attrs.attr("releaseDate"), &AttrState::Present);
@@ -1112,7 +1108,7 @@ mod tpe_tests {
 
             let e1 = PartialEntity::new(
                 r#"Show::"foo""#.parse().unwrap(),
-                Some(BTreeMap::from_iter([
+                BTreeMap::from_iter([
                     ("isFree".into(), RestrictedExpression::new_bool(true)),
                     (
                         "releaseDate".into(),
@@ -1122,33 +1118,33 @@ mod tpe_tests {
                         "isEarlyAccess".into(),
                         RestrictedExpression::new_bool(false),
                     ),
-                ])),
+                ]),
                 None,
-                None,
+                BTreeMap::new(),
                 &schema,
             )
             .unwrap();
             let e2 = PartialEntity::new(
                 r#"Subscriber::"a""#.parse().unwrap(),
+                BTreeMap::new(),
                 None,
-                None,
-                None,
+                BTreeMap::new(),
                 &schema,
             )
             .unwrap();
             PartialEntities::from_partial_entities([e1.clone(), e2.clone()], &schema).unwrap();
             let e3 = PartialEntity::new(
                 r#"Show::"foo""#.parse().unwrap(),
-                Some(BTreeMap::from_iter([
+                BTreeMap::from_iter([
                     ("isFree".into(), RestrictedExpression::new_bool(true)),
                     (
                         "releaseDate".into(),
                         RestrictedExpression::new_datetime("2025-01-01"),
                     ),
                     ("isEarlyAccess".into(), RestrictedExpression::new_bool(true)),
-                ])),
+                ]),
                 None,
-                None,
+                BTreeMap::new(),
                 &schema,
             )
             .unwrap();
