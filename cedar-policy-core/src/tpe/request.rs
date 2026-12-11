@@ -201,13 +201,19 @@ impl PartialRequest {
         context: Option<PartialRecord>,
         schema: &ValidatorSchema,
     ) -> Result<Self, PartialRequestValidationError> {
-        let req = Self {
+        let mut req = Self {
             principal,
             action,
             resource,
             context,
         };
         req.validate(schema)?;
+        // The context is valid, so close it against its declared type.
+        if let (Some(ctx), Some(Type::Record { attrs, .. })) =
+            (&req.context, schema.context_type(&req.action))
+        {
+            req.context = Some(ctx.close(attrs));
+        }
         Ok(req)
     }
 

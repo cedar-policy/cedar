@@ -702,6 +702,9 @@ impl PolicySet {
     /// to check the decision and [`TpeResponse::residual_policies`] to get the residuals as
     /// [`Policy`] objects. You can then call [`Policy::to_pst`] to convert them to [`pst::Policy`](crate::pst::Policy)
     /// for structured inspection of the residual expression tree.
+    ///
+    /// Partial entities and requests must be used with the schema they were built with; another
+    /// schema may give wrong results.
     #[doc = include_str!("../../experimental_warning.md")]
     pub fn tpe<'a>(
         &self,
@@ -1039,9 +1042,7 @@ mod tpe_tests {
         use std::{collections::BTreeMap, str::FromStr};
 
         use cedar_policy_core::{
-            authorizer::Decision,
-            tpe::err::EntitiesError,
-            tpe::value::{AttrState, PartialRecord},
+            authorizer::Decision, tpe::err::EntitiesError, tpe::value::AttrState,
         };
         use cool_asserts::assert_matches;
         use itertools::Itertools;
@@ -1098,13 +1099,15 @@ mod tpe_tests {
                     None,
                     &schema
                 ),
-                Ok(e) => assert_eq!(
-                    e.0.attrs(),
-                    Some(&PartialRecord::from_iter([
-                        ("isFree".into(), AttrState::Value(true.into())),
-                        ("isEarlyAccess".into(), AttrState::Value(false.into())),
-                    ]))
-                )
+                // Applying the schema closes the record, filling in the omitted required
+                // `releaseDate` as `Present`.
+                Ok(e) => {
+                    let attrs = e.0.attrs().unwrap();
+                    assert_eq!(attrs.attr("isFree"), &AttrState::Value(true.into()));
+                    assert_eq!(attrs.attr("isEarlyAccess"), &AttrState::Value(false.into()));
+                    assert_eq!(attrs.attr("releaseDate"), &AttrState::Present);
+                    assert_eq!(attrs.attr("undeclared"), &AttrState::Absent);
+                }
             );
 
             let e1 = PartialEntity::new(
@@ -3457,5 +3460,65 @@ when { principal in resource.admins };
                 Some(PermissionQueryError::TPE(TpeError::IncompleteSchema(_)))
             );
         }
+    }
+
+    /// TPE decides `hasTag` on a tag a concrete entity lacks, agreeing with reauthorization and
+    /// with concrete authorization.
+    #[test]
+    fn concrete_tags_decide_has_tag() {
+        use crate::{Authorizer, Decision, Entities, PartialEntities, PolicySet, Request};
+        let schema: Schema = "entity User tags String; entity Doc; \
+            action read appliesTo { principal: User, resource: Doc };"
+            .parse()
+            .unwrap();
+        let entities = Entities::from_json_value(
+            serde_json::json!([
+                { "uid": {"type":"User","id":"alice"}, "attrs": {}, "parents": [], "tags": {"t": "x"} },
+                { "uid": {"type":"Doc","id":"d"}, "attrs": {}, "parents": [] },
+            ]),
+            Some(&schema),
+        )
+        .unwrap();
+        let policies: PolicySet =
+            r#"permit(principal, action, resource) when { principal.hasTag("admin") };"#
+                .parse()
+                .unwrap();
+        let (alice, read) = (
+            r#"User::"alice""#.parse().unwrap(),
+            r#"Action::"read""#.parse().unwrap(),
+        );
+        let request = PartialRequest::new(
+            PartialEntityUid::from_concrete(alice),
+            read,
+            PartialEntityUid::new("Doc".parse().unwrap(), None),
+            Some(Context::empty()),
+            &schema,
+        )
+        .unwrap();
+        let partial = PartialEntities::from_concrete(entities.clone(), &schema).unwrap();
+        let response = policies.tpe(&request, &partial, &schema).unwrap();
+        assert_eq!(response.decision(), Some(Decision::Deny));
+
+        let concrete = Request::new(
+            r#"User::"alice""#.parse().unwrap(),
+            r#"Action::"read""#.parse().unwrap(),
+            r#"Doc::"d""#.parse().unwrap(),
+            Context::empty(),
+            Some(&schema),
+        )
+        .unwrap();
+        assert_eq!(
+            response
+                .reauthorize(&concrete, &entities)
+                .unwrap()
+                .decision(),
+            Decision::Deny
+        );
+        assert_eq!(
+            Authorizer::new()
+                .is_authorized(&concrete, &policies, &entities)
+                .decision(),
+            Decision::Deny
+        );
     }
 }

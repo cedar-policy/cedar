@@ -16,7 +16,7 @@
 
 //! Defines partial values, values where individual record attributes may be partially known.
 
-use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc};
 
 use smol_str::SmolStr;
 
@@ -62,6 +62,29 @@ impl AttrState {
             Some(_) => AttrState::Unknown,
             // Not declared, so validation guarantees that it doesn't exist
             None => AttrState::Absent,
+        }
+    }
+
+    /// Close any record in this state against its declared type `ty`.
+    ///
+    /// A partial record is closed as by [`PartialRecord::close`]. A concrete record value that
+    /// omits a declared attribute, at any depth, becomes a closed partial record that lists it as
+    /// `Absent`, as [`PartialRecord::from_concrete_record`] does.
+    pub(crate) fn close(&mut self, ty: &Type) {
+        let Type::Record { attrs: atys, .. } = ty else {
+            return;
+        };
+        match self {
+            AttrState::PartialRecord(r) => *r = r.close(atys),
+            AttrState::Value(v) => {
+                if let Ok(m) = v.get_as_record() {
+                    if omits_declared(m, atys) {
+                        *self =
+                            AttrState::PartialRecord(PartialRecord::from_concrete_record(m, atys));
+                    }
+                }
+            }
+            AttrState::Present | AttrState::Absent | AttrState::Unknown => {}
         }
     }
 
@@ -140,44 +163,95 @@ fn omits_declared(attrs: &BTreeMap<SmolStr, Value>, attr_tys: &Attributes) -> bo
 
 /// A record in which individual attributes may be unknown.
 ///
-/// Attributes that the map does not mention are assumed to be [`AttrState::Unknown`].
+/// An attribute that the map does not mention is [`AttrState::Absent`] if the record is closed and
+/// [`AttrState::Unknown`] if it is open. User-built records start open; concrete data and
+/// `PartialRecord::close` give closed ones.
 #[derive(Debug, Clone, Default, Eq, PartialEq)]
-pub struct PartialRecord(Arc<BTreeMap<SmolStr, AttrState>>);
+pub struct PartialRecord {
+    attrs: Arc<BTreeMap<SmolStr, AttrState>>,
+    closed: bool,
+}
 
 impl FromIterator<(SmolStr, AttrState)> for PartialRecord {
     fn from_iter<T: IntoIterator<Item = (SmolStr, AttrState)>>(iter: T) -> Self {
-        PartialRecord(Arc::new(iter.into_iter().collect()))
+        PartialRecord {
+            attrs: Arc::new(iter.into_iter().collect()),
+            closed: false,
+        }
     }
 }
 
 impl PartialRecord {
-    /// Construct an empty `PartialRecord`
+    /// Construct an empty, open `PartialRecord`
+    #[cfg(test)]
     pub(crate) fn new() -> Self {
         Self::default()
     }
 
+    /// Construct a closed `PartialRecord`, where any attribute not in `attrs` is `Absent`
+    pub(crate) fn closed(attrs: impl IntoIterator<Item = (SmolStr, AttrState)>) -> Self {
+        PartialRecord {
+            attrs: Arc::new(attrs.into_iter().collect()),
+            closed: true,
+        }
+    }
+
+    /// Is this record closed, i.e., is any attribute it does not list `Absent`?
+    pub fn is_closed(&self) -> bool {
+        self.closed
+    }
+
     /// The state of `attr` in this record.
     ///
-    /// Any attribute the record does not list is `Unknown`.
-    pub(crate) fn attr(&self, attr: &str) -> &AttrState {
-        self.0.get(attr).unwrap_or(&AttrState::Unknown)
+    /// Any attribute the record does not list is `Absent` if the record is closed, and `Unknown`
+    /// otherwise.
+    pub fn attr(&self, attr: &str) -> &AttrState {
+        match self.attrs.get(attr) {
+            Some(state) => state,
+            None if self.closed => &AttrState::Absent,
+            None => &AttrState::Unknown,
+        }
+    }
+
+    /// Close this record against its declared attribute types `attr_tys`.
+    ///
+    /// If the record is open, each declared attribute it does not list is filled in from its type:
+    /// `Present` if it is required and `Unknown` if it is optional. If it is already closed, the
+    /// declared attributes it does not list are `Absent`. Either way, unlisted undeclared attributes
+    /// become `Absent`, a listed `Unknown` on a required attribute becomes `Present`, and the
+    /// attributes it lists are closed as by [`AttrState::close`].
+    pub(crate) fn close(&self, attr_tys: &Attributes) -> Self {
+        let mut attrs = (*self.attrs).clone();
+        for (k, at) in attr_tys.iter() {
+            match attrs.get_mut(k) {
+                None if self.closed => {
+                    attrs.insert(k.clone(), AttrState::Absent);
+                }
+                None => {
+                    attrs.insert(k.clone(), AttrState::from_declared(Some(at)));
+                }
+                // The record exists, so a required attribute does too.
+                Some(state @ AttrState::Unknown) if at.is_required => *state = AttrState::Present,
+                Some(state) => state.close(&at.attr_type),
+            }
+        }
+        Self::closed(attrs)
+    }
+
+    /// Close the record in each value of this record against `ty`, keeping the same set of keys
+    /// and leaving it open or closed as it is. Used for tags, which share one declared type.
+    pub(crate) fn close_values(&self, ty: &Type) -> Self {
+        let mut attrs = (*self.attrs).clone();
+        attrs.values_mut().for_each(|state| state.close(ty));
+        PartialRecord {
+            attrs: Arc::new(attrs),
+            closed: self.closed,
+        }
     }
 
     /// The attributes this record explicitly states
-    pub(crate) fn attrs(&self) -> impl Iterator<Item = (&SmolStr, &AttrState)> {
-        self.0.iter()
-    }
-
-    /// The state of `attr`, informed by the record's declared attribute types
-    ///
-    /// An attribute not explicitly in the record has partial information based on what we can infer
-    /// from the attribute types.
-    pub(crate) fn resolve_attr(&self, attr: &str, attr_tys: &Attributes) -> Cow<'_, AttrState> {
-        match self.attr(attr) {
-            // The record says nothing, so recover what the declared type implies.
-            AttrState::Unknown => Cow::Owned(AttrState::from_declared(attr_tys.get_attr(attr))),
-            state => Cow::Borrowed(state),
-        }
+    pub fn attrs(&self) -> impl Iterator<Item = (&SmolStr, &AttrState)> {
+        self.attrs.iter()
     }
 
     /// Convert this record into a residual of type `ty`
@@ -201,7 +275,7 @@ impl PartialRecord {
     /// Convert to a concrete record, if every attribute declared in `attr_tys` is stated and every
     /// stated attribute is concrete
     fn as_values(&self, attr_tys: &Attributes) -> Option<BTreeMap<SmolStr, Value>> {
-        if attr_tys.keys().any(|k| !self.0.contains_key(k)) {
+        if attr_tys.keys().any(|k| !self.attrs.contains_key(k)) {
             return None;
         }
         let mut values = BTreeMap::new();
@@ -225,33 +299,18 @@ impl PartialRecord {
         attrs: &BTreeMap<SmolStr, Value>,
         attr_tys: &Attributes,
     ) -> Self {
-        attrs
-            .iter()
-            .map(|(k, v)| {
-                let state = match (
-                    v.get_as_record(),
-                    attr_tys.get_attr(k).map(|at| at.attr_type.as_ref()),
-                ) {
-                    (Ok(m), Some(Type::Record { attrs: atys, .. })) if omits_declared(m, atys) => {
-                        AttrState::PartialRecord(Self::from_concrete_record(m, atys))
-                    }
-                    _ => AttrState::Value(v.clone()),
-                };
-                (k.clone(), state)
-            })
-            .chain(
-                attr_tys
-                    .iter()
-                    .filter(|(k, _)| !attrs.contains_key(*k))
-                    .map(|(k, _)| (k.clone(), AttrState::Absent)),
-            )
-            .collect()
+        Self::closed(
+            attrs
+                .iter()
+                .map(|(k, v)| (k.clone(), AttrState::Value(v.clone()))),
+        )
+        .close(attr_tys)
     }
 
     /// The concrete context for a specific action represented as a partial record
     ///
     /// If the action has no declared context type, request validation reports that, so the
-    /// context is converted without marking any attribute absent.
+    /// context is converted as a closed record without declared attributes.
     pub fn concrete_context_for_action(
         attrs: &BTreeMap<SmolStr, Value>,
         action: &EntityUID,
@@ -275,6 +334,8 @@ impl PartialRecord {
     pub(crate) fn check_consistency(&self, other: &BTreeMap<SmolStr, Value>) -> bool {
         self.attrs()
             .all(|(k, attr)| attr.check_consistency(other.get(k)))
+            // An attribute a closed record does not list is absent.
+            && (!self.closed || other.keys().all(|k| self.attrs.contains_key(k)))
     }
 }
 
@@ -345,7 +406,7 @@ mod tests {
         let rec = PartialRecord::from_concrete_record(&map, &attrs);
         assert_eq!(
             rec.attr("outer"),
-            &AttrState::PartialRecord(PartialRecord::from_iter([
+            &AttrState::PartialRecord(PartialRecord::closed([
                 ("a".into(), AttrState::Value(Value::from(1))),
                 ("b".into(), AttrState::Absent),
             ]))
@@ -432,14 +493,99 @@ mod tests {
         assert!(rec.check_consistency(&concrete));
     }
 
+    /// Attributes `req: Long`, `opt?: Long`, and `rec: { x: Long, y?: Long }`
+    fn close_test_attrs() -> Attributes {
+        let inner_ty = Type::record_with_attributes(
+            [
+                (
+                    "x".into(),
+                    AttributeType::required_attribute(Arc::new(Type::primitive_long())),
+                ),
+                (
+                    "y".into(),
+                    AttributeType::optional_attribute(Arc::new(Type::primitive_long())),
+                ),
+            ],
+            OpenTag::ClosedAttributes,
+        );
+        Attributes::with_attributes([
+            (
+                "req".into(),
+                AttributeType::required_attribute(Arc::new(Type::primitive_long())),
+            ),
+            (
+                "opt".into(),
+                AttributeType::optional_attribute(Arc::new(Type::primitive_long())),
+            ),
+            (
+                "rec".into(),
+                AttributeType::required_attribute(Arc::new(inner_ty)),
+            ),
+        ])
+    }
+
     #[test]
-    fn resolve_attr_recovers_omitted_attr_from_type() {
-        let attrs = Attributes::with_required_attributes([(
-            "req".into(),
-            Arc::new(Type::primitive_long()),
-        )]);
-        let rec = PartialRecord::new();
-        assert_eq!(*rec.resolve_attr("req", &attrs), AttrState::Present);
-        assert_eq!(*rec.resolve_attr("undeclared", &attrs), AttrState::Absent);
+    fn close_fills_in_from_declared_types() {
+        let rec = PartialRecord::from_iter([(
+            "rec".into(),
+            AttrState::PartialRecord(PartialRecord::new()),
+        )])
+        .close(&close_test_attrs());
+        assert!(rec.is_closed());
+        assert_eq!(rec.attr("req"), &AttrState::Present);
+        assert_eq!(rec.attr("opt"), &AttrState::Unknown);
+        assert_eq!(rec.attr("undeclared"), &AttrState::Absent);
+        assert_eq!(
+            rec.attr("rec"),
+            &AttrState::PartialRecord(PartialRecord::closed([
+                ("x".into(), AttrState::Present),
+                ("y".into(), AttrState::Unknown),
+            ]))
+        );
+    }
+
+    /// A listed `Unknown` on a required attribute becomes `Present`, since the record exists.
+    #[test]
+    fn close_makes_listed_unknown_required_present() {
+        let rec = PartialRecord::from_iter([
+            ("req".into(), AttrState::Unknown),
+            ("opt".into(), AttrState::Unknown),
+        ])
+        .close(&close_test_attrs());
+        assert_eq!(rec.attr("req"), &AttrState::Present);
+        assert_eq!(rec.attr("opt"), &AttrState::Unknown);
+    }
+
+    /// Closing an already-closed record keeps the attributes it omits absent.
+    #[test]
+    fn close_keeps_closed_record_closed() {
+        let rec =
+            PartialRecord::closed([("req".into(), AttrState::Present)]).close(&close_test_attrs());
+        assert_eq!(rec.attr("req"), &AttrState::Present);
+        assert_eq!(rec.attr("opt"), &AttrState::Absent);
+    }
+
+    /// An open record nested in a closed one is still filled in from its type.
+    #[test]
+    fn close_fills_open_record_nested_in_closed() {
+        let rec =
+            PartialRecord::closed([("rec".into(), AttrState::PartialRecord(PartialRecord::new()))])
+                .close(&close_test_attrs());
+        assert_eq!(
+            rec.attr("rec"),
+            &AttrState::PartialRecord(PartialRecord::closed([
+                ("x".into(), AttrState::Present),
+                ("y".into(), AttrState::Unknown),
+            ]))
+        );
+    }
+
+    #[test]
+    fn closed_consistency_rejects_unlisted_attr() {
+        let concrete =
+            BTreeMap::from_iter([("a".into(), Value::from(1)), ("b".into(), Value::from(2))]);
+        let entries = [("a".into(), AttrState::Value(Value::from(1)))];
+        assert!(PartialRecord::from_iter(entries.clone()).check_consistency(&concrete));
+        assert!(!PartialRecord::closed(entries).check_consistency(&concrete));
     }
 }
