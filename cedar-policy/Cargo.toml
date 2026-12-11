@@ -91,6 +91,7 @@ cedar-policy-core = { version = "=4.15.0", features = [
 # NON-CRYPTOGRAPHIC random number generators
 oorandom = "11.1"
 assert-json-diff = "2.0"
+rstest = "0.28.0"
 
 proptest = "1.11.0"
 
