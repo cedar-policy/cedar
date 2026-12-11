@@ -314,9 +314,7 @@ impl PartialEntity {
         )?))
     }
 
-    /// Converts the concrete attributes (or tags) to a partial record. We have this for the moment
-    /// to keep the current public TPE API. Future change will update `PartialEntity::new` to take
-    /// partial attributes and tags.
+    /// Converts the concrete attributes (or tags) to a partial record.
     fn concrete_attr_map_to_partial(
         map: BTreeMap<SmolStr, RestrictedExpression>,
     ) -> Result<PartialRecord, EvaluationError> {
