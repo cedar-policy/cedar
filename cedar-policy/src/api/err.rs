@@ -1447,6 +1447,20 @@ pub enum PartialRequestCreationError {
     #[error(transparent)]
     #[diagnostic(transparent)]
     Validation(#[from] RequestValidationError),
+    /// When the partial context does not match the action's context type
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    InvalidContext(#[from] tpe_err::InvalidPartialContextError),
+}
+
+#[cfg(feature = "tpe")]
+impl From<tpe_err::PartialRequestValidationError> for PartialRequestCreationError {
+    fn from(e: tpe_err::PartialRequestValidationError) -> Self {
+        match e {
+            tpe_err::PartialRequestValidationError::Concrete(e) => Self::Validation(e.into()),
+            tpe_err::PartialRequestValidationError::InvalidContext(e) => Self::InvalidContext(e),
+        }
+    }
 }
 
 #[cfg(feature = "tpe")]
