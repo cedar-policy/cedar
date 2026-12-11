@@ -95,12 +95,12 @@ pub struct EntityJson {
 pub struct PartialEntity {
     // The uid of the partial entity
     uid: EntityUID,
-    // Optional attributes
-    attrs: Option<PartialRecord>,
-    // Optional ancestors
+    // Attributes. Closed against the schema once the entity is constructed.
+    attrs: PartialRecord,
+    // Ancestors, or `None` if they are unknown
     ancestors: Option<HashSet<EntityUID>>,
-    // Optional tags
-    tags: Option<PartialRecord>,
+    // Tags
+    tags: PartialRecord,
 }
 
 impl PartialEntity {
@@ -122,7 +122,7 @@ impl PartialEntity {
                 .map(|(a, v)| Ok((a, AttrState::Value(Value::try_from(v)?))))
                 .collect::<Result<Vec<_>, EntitiesError>>()?,
         );
-        Self::new(uid, Some(attrs), Some(parents), Some(tags), schema)
+        Self::new(uid, attrs, Some(parents), tags, schema)
     }
 
     fn from_action_entity(e: &Entity, schema: &ValidatorSchema) -> Result<Self, EntitiesError> {
@@ -142,9 +142,9 @@ impl PartialEntity {
         // Concrete, so closed.
         Self::new(
             e.uid().clone(),
-            Some(PartialRecord::closed([])),
+            PartialRecord::closed([]),
             Some(e.ancestors().cloned().collect()),
-            Some(PartialRecord::closed([])),
+            PartialRecord::closed([]),
             schema,
         )
     }
@@ -159,11 +159,13 @@ impl PartialEntity {
     }
 
     /// Construct a new [`PartialEntity`]
+    ///
+    /// Use [`PartialRecord::unknown`] for `attrs` or `tags` when nothing is known about them.
     pub fn new(
         uid: EntityUID,
-        attrs: Option<PartialRecord>,
+        attrs: PartialRecord,
         ancestors: Option<HashSet<EntityUID>>,
-        tags: Option<PartialRecord>,
+        tags: PartialRecord,
         schema: &ValidatorSchema,
     ) -> Result<Self, EntitiesError> {
         let mut e = Self {
@@ -182,9 +184,9 @@ impl PartialEntity {
         &self.uid
     }
 
-    /// Get the optional attributes of this partial entity
-    pub fn attrs(&self) -> Option<&PartialRecord> {
-        self.attrs.as_ref()
+    /// Get the attributes of this partial entity
+    pub fn attrs(&self) -> &PartialRecord {
+        &self.attrs
     }
 
     /// Get the optional ancestors of this partial entity
@@ -192,9 +194,9 @@ impl PartialEntity {
         self.ancestors.as_ref()
     }
 
-    /// Get the optional tags of this partial entity
-    pub fn tags(&self) -> Option<&PartialRecord> {
-        self.tags.as_ref()
+    /// Get the tags of this partial entity
+    pub fn tags(&self) -> &PartialRecord {
+        &self.tags
     }
 
     /// Check if an [`Entity`] is consistent with a [`PartialEntity`]
@@ -211,17 +213,15 @@ impl PartialEntity {
                 .collect()
         }
 
-        if let Some(attrs) = &self.attrs {
-            let other_attrs = as_values(entity.attrs()).map_err(|attr| UnknownAttributeError {
+        let other_attrs = as_values(entity.attrs()).map_err(|attr| UnknownAttributeError {
+            uid: self.uid.clone(),
+            attr,
+        })?;
+        if !self.attrs.check_consistency(&other_attrs) {
+            return Err(MismatchedAttributeError {
                 uid: self.uid.clone(),
-                attr,
-            })?;
-            if !attrs.check_consistency(&other_attrs) {
-                return Err(MismatchedAttributeError {
-                    uid: self.uid.clone(),
-                }
-                .into());
             }
+            .into());
         }
         if let Some(ancestors) = &self.ancestors {
             let other_ancestors: HashSet<EntityUID> = entity.ancestors().cloned().collect();
@@ -232,17 +232,15 @@ impl PartialEntity {
                 .into());
             }
         }
-        if let Some(tags) = &self.tags {
-            let other_tags = as_values(entity.tags()).map_err(|tag| UnknownTagError {
+        let other_tags = as_values(entity.tags()).map_err(|tag| UnknownTagError {
+            uid: self.uid.clone(),
+            tag,
+        })?;
+        if !self.tags.check_consistency(&other_tags) {
+            return Err(MismatchedTagError {
                 uid: self.uid.clone(),
-                tag,
-            })?;
-            if !tags.check_consistency(&other_tags) {
-                return Err(MismatchedTagError {
-                    uid: self.uid.clone(),
-                }
-                .into());
             }
+            .into());
         }
         Ok(())
     }
@@ -309,7 +307,8 @@ pub fn parse_ejson(
                 |k| schema_ty.attr_type(k),
             )
         })
-        .transpose()?;
+        .transpose()?
+        .unwrap_or_default();
 
     let ancestors = e
         .parents
@@ -338,7 +337,8 @@ pub fn parse_ejson(
                 |_| schema_ty.tag_type(),
             )
         })
-        .transpose()?;
+        .transpose()?
+        .unwrap_or_default();
 
     Ok(PartialEntity {
         uid,
@@ -395,11 +395,9 @@ impl PartialEntity {
         let Some(et) = schema.get_entity_type(self.uid.entity_type()) else {
             return;
         };
-        if let Some(attrs) = &self.attrs {
-            self.attrs = Some(attrs.close(et.attributes()));
-        }
-        if let (Some(tags), Some(tag_ty)) = (&self.tags, et.tag_type()) {
-            self.tags = Some(tags.close_values(tag_ty));
+        self.attrs = self.attrs.close(et.attributes());
+        if let Some(tag_ty) = et.tag_type() {
+            self.tags = self.tags.close_values(tag_ty);
         }
     }
 
@@ -410,23 +408,19 @@ impl PartialEntity {
         let etype = uid.entity_type();
 
         if self.uid.is_action() {
-            if let Some(attrs) = &self.attrs {
-                if let Some((attr, _)) = attrs.attrs().next() {
-                    return Err(EntitySchemaConformanceError::unexpected_entity_attr(
-                        uid.clone(),
-                        attr.clone(),
-                    )
-                    .into());
-                }
+            if let Some((attr, _)) = self.attrs.attrs().next() {
+                return Err(EntitySchemaConformanceError::unexpected_entity_attr(
+                    uid.clone(),
+                    attr.clone(),
+                )
+                .into());
             }
-            if let Some(tags) = &self.tags {
-                if let Some((tag, _)) = tags.attrs().next() {
-                    return Err(EntitySchemaConformanceError::unexpected_entity_tag(
-                        uid.clone(),
-                        tag.clone(),
-                    )
-                    .into());
-                }
+            if let Some((tag, _)) = self.tags.attrs().next() {
+                return Err(EntitySchemaConformanceError::unexpected_entity_tag(
+                    uid.clone(),
+                    tag.clone(),
+                )
+                .into());
             }
             if let Some(action) = core_schema.action(uid) {
                 if let Some(ancestors) = &self.ancestors {
@@ -464,12 +458,8 @@ impl PartialEntity {
         if let Some(ancestors) = &self.ancestors {
             checker.validate_entity_ancestors(uid, ancestors.iter(), &schema_etype)?;
         }
-        if let Some(attrs) = &self.attrs {
-            validate_partial_record_as_attrs(attrs, uid, &schema_etype, &core_schema)?;
-        }
-        if let Some(tags) = &self.tags {
-            validate_partial_record_as_tags(tags, uid, &schema_etype, &core_schema)?;
-        }
+        validate_partial_record_as_attrs(&self.attrs, uid, &schema_etype, &core_schema)?;
+        validate_partial_record_as_tags(&self.tags, uid, &schema_etype, &core_schema)?;
         Ok(())
     }
 }
@@ -702,22 +692,14 @@ impl PartialEntities {
         self.get(euid).and_then(|e| e.ancestors())
     }
 
-    /// Get the attributes for this `PartialEntity`
-    ///
-    /// Returns attributes if this entity exists and its attributes are known. TPE treats a missing
-    /// entity and unknown attributes identically. If you need to distinguish them, get the full
-    /// partial entity (if it exists) using [`PartialEntities::get`].
+    /// Get the attributes for this `PartialEntity`, or `None` if the entity is not in the store
     pub fn get_attrs(&self, euid: &EntityUID) -> Option<&PartialRecord> {
-        self.get(euid).and_then(|e| e.attrs())
+        self.get(euid).map(PartialEntity::attrs)
     }
 
-    /// Get the tags for this `PartialEntity`
-    ///
-    /// Returns tags if this entity exists and its tags are known. TPE treats a missing entity and
-    /// unknown tags identically. If you need to distinguish them, get the full partial entity (if
-    /// it exists) using [`PartialEntities::get`].
+    /// Get the tags for this `PartialEntity`, or `None` if the entity is not in the store
     pub fn get_tags(&self, euid: &EntityUID) -> Option<&PartialRecord> {
-        self.get(euid).and_then(|e| e.tags())
+        self.get(euid).map(PartialEntity::tags)
     }
 
     /// Check if there is a `PartialEntity` with identifier
@@ -855,9 +837,9 @@ impl PartialEntities {
                 uid.clone(),
                 PartialEntity {
                     uid: uid.clone(),
-                    attrs: Some(PartialRecord::closed([])),
+                    attrs: PartialRecord::closed([]),
                     ancestors: Some(ancestors),
-                    tags: Some(PartialRecord::closed([])),
+                    tags: PartialRecord::closed([]),
                 },
             );
         }
@@ -944,8 +926,7 @@ mod tests {
     #[test]
     fn basic() {
         let schema = basic_schema();
-        // unlike the existing JSON format, absence of `tags` or `tags` being
-        // `null` means unknown tags, as opposed to empty tags
+        // A missing or `null` `tags` parses like `{}`: open, so every tag is unknown
         let json = serde_json::json!(
             {
                 "uid" : {
@@ -957,10 +938,10 @@ mod tests {
         );
         let ejson: EntityJson = serde_json::from_value(json).expect("should parse");
         assert_matches!(parse_ejson(ejson, &schema), Ok(e) => {
-            assert_eq!(e, PartialEntity { uid: r#"A::"""#.parse().unwrap(), attrs: None, ancestors: None, tags: None });
+            assert_eq!(e, PartialEntity { uid: r#"A::"""#.parse().unwrap(), attrs: PartialRecord::unknown(), ancestors: None, tags: PartialRecord::unknown() });
         });
 
-        // empty tags need to be specified explicitly
+        // An explicit empty `tags` is the same
         let schema = basic_schema();
         let json = serde_json::json!(
             {
@@ -973,7 +954,7 @@ mod tests {
         );
         let ejson: EntityJson = serde_json::from_value(json).expect("should parse");
         assert_matches!(parse_ejson(ejson, &schema), Ok(e) => {
-            assert_eq!(e, PartialEntity { uid: r#"A::"""#.parse().unwrap(), attrs: None, ancestors: None, tags: Some(PartialRecord::new()) });
+            assert_eq!(e, PartialEntity { uid: r#"A::"""#.parse().unwrap(), attrs: PartialRecord::unknown(), ancestors: None, tags: PartialRecord::unknown() });
         });
 
         let schema = basic_schema();
@@ -990,7 +971,7 @@ mod tests {
         );
         let ejson: EntityJson = serde_json::from_value(json).expect("should parse");
         assert_matches!(parse_ejson(ejson, &schema), Ok(e) => {
-            assert_eq!(e, PartialEntity { uid: r#"A::"""#.parse().unwrap(), attrs: Some(PartialRecord::new()), ancestors: Some(HashSet::default()), tags: Some(PartialRecord::new()) });
+            assert_eq!(e, PartialEntity { uid: r#"A::"""#.parse().unwrap(), attrs: PartialRecord::unknown(), ancestors: Some(HashSet::default()), tags: PartialRecord::unknown() });
         });
 
         let schema = basic_schema();
@@ -1014,7 +995,7 @@ mod tests {
                 ("b".into(), AttrState::Value(1.into())),
                 ("c".into(), AttrState::Value(Value::record(std::iter::once(("x", false)), None))),
             ].into_iter().collect();
-            assert_eq!(e, PartialEntity { uid: r#"A::"""#.parse().unwrap(), attrs: Some(expected_attrs), ancestors: Some(HashSet::default()), tags: Some(PartialRecord::new()) });
+            assert_eq!(e, PartialEntity { uid: r#"A::"""#.parse().unwrap(), attrs: expected_attrs, ancestors: Some(HashSet::default()), tags: PartialRecord::unknown() });
         });
     }
 
@@ -1066,14 +1047,14 @@ mod tests {
     fn described_json_keys_accepted(
         #[case] json: serde_json::Value,
         #[case] uid: &str,
-        #[case] get: fn(&PartialEntity) -> Option<&PartialRecord>,
+        #[case] get: fn(&PartialEntity) -> &PartialRecord,
         #[case] key: &str,
     ) {
         assert_matches!(
             PartialEntities::from_json_value(json, &two_type_schema()),
             Ok(entities) => {
                 let e = entities.get(&uid.parse().unwrap()).unwrap();
-                assert_eq!(get(e).map(|r| r.attr(key)), Some(&AttrState::Value(1.into())));
+                assert_eq!(get(e).attr(key), &AttrState::Value(1.into()));
             }
         );
     }
@@ -1121,8 +1102,8 @@ mod tests {
         assert_matches!(
             PartialEntity::from_entity(action_entity(vec![], vec![]), &basic_schema()),
             Ok(e) => {
-                assert_eq!(e.attrs(), Some(&PartialRecord::closed([])));
-                assert_eq!(e.tags(), Some(&PartialRecord::closed([])));
+                assert_eq!(e.attrs(), &PartialRecord::closed([]));
+                assert_eq!(e.tags(), &PartialRecord::closed([]));
             }
         );
     }
@@ -1138,8 +1119,8 @@ mod tests {
                     PartialEntity {
                         uid: uid_a,
                         ancestors: Some(HashSet::from_iter([uid_b.clone()])),
-                        attrs: None,
-                        tags: None
+                        attrs: PartialRecord::unknown(),
+                        tags: PartialRecord::unknown()
                     }
                 ),
                 (
@@ -1147,8 +1128,8 @@ mod tests {
                     PartialEntity {
                         uid: uid_b,
                         ancestors: None,
-                        attrs: None,
-                        tags: None
+                        attrs: PartialRecord::unknown(),
+                        tags: PartialRecord::unknown()
                     }
                 )
             ])),
@@ -1160,36 +1141,36 @@ mod tests {
     fn tc_computation() {
         let a = PartialEntity {
             uid: r#"E::"a""#.parse().unwrap(),
-            attrs: None,
+            attrs: PartialRecord::unknown(),
             ancestors: Some(HashSet::from_iter([
                 r#"E::"b""#.parse().unwrap(),
                 r#"E::"c""#.parse().unwrap(),
             ])),
-            tags: None,
+            tags: PartialRecord::unknown(),
         };
         let b = PartialEntity {
             uid: r#"E::"b""#.parse().unwrap(),
-            attrs: None,
+            attrs: PartialRecord::unknown(),
             ancestors: Some(HashSet::from_iter([r#"E::"d""#.parse().unwrap()])),
-            tags: None,
+            tags: PartialRecord::unknown(),
         };
         let c = PartialEntity {
             uid: r#"E::"c""#.parse().unwrap(),
-            attrs: None,
+            attrs: PartialRecord::unknown(),
             ancestors: Some(HashSet::from_iter([r#"E::"e""#.parse().unwrap()])),
-            tags: None,
+            tags: PartialRecord::unknown(),
         };
         let e = PartialEntity {
             uid: r#"E::"e""#.parse().unwrap(),
-            attrs: None,
+            attrs: PartialRecord::unknown(),
             ancestors: Some(HashSet::from_iter([r#"E::"f""#.parse().unwrap()])),
-            tags: None,
+            tags: PartialRecord::unknown(),
         };
         let x = PartialEntity {
             uid: r#"E::"x""#.parse().unwrap(),
-            attrs: None,
+            attrs: PartialRecord::unknown(),
             ancestors: None,
-            tags: None,
+            tags: PartialRecord::unknown(),
         };
         let mut entities = PartialEntities {
             entities: vec![a, b, c, e, x]
@@ -1296,15 +1277,15 @@ mod test_validate {
         let schema = test_schema();
         let entity = PartialEntity {
             uid: "User::\"alice\"".parse().unwrap(),
-            attrs: Some(PartialRecord::from_iter([(
+            attrs: PartialRecord::from_iter([(
                 "name".into(),
                 AttrState::Value(Value::from("Alice")),
-            )])),
+            )]),
             ancestors: Some(HashSet::new()),
-            tags: Some(PartialRecord::from_iter([(
+            tags: PartialRecord::from_iter([(
                 "department".into(),
                 AttrState::Value(Value::from("Engineering")),
-            )])),
+            )]),
         };
 
         assert_matches!(entity.validate(&schema), Ok(()));
@@ -1315,9 +1296,9 @@ mod test_validate {
         let schema = test_schema();
         let action = PartialEntity {
             uid: "Action::\"view\"".parse().unwrap(),
-            attrs: Some(PartialRecord::new()),
+            attrs: PartialRecord::unknown(),
             ancestors: Some(HashSet::new()),
-            tags: Some(PartialRecord::new()),
+            tags: PartialRecord::unknown(),
         };
 
         assert_matches!(action.validate(&schema), Ok(()));
@@ -1328,9 +1309,9 @@ mod test_validate {
         let schema = test_schema();
         let action = PartialEntity {
             uid: "Action::\"view\"".parse().unwrap(),
-            attrs: Some(PartialRecord::new()),
+            attrs: PartialRecord::unknown(),
             ancestors: None,
-            tags: Some(PartialRecord::new()),
+            tags: PartialRecord::unknown(),
         };
 
         assert_matches!(action.validate(&schema), Ok(()));
@@ -1341,9 +1322,9 @@ mod test_validate {
         let schema = test_schema();
         let action = PartialEntity {
             uid: "Action::\"view\"".parse().unwrap(),
-            attrs: Some(PartialRecord::new()),
+            attrs: PartialRecord::unknown(),
             ancestors: Some(HashSet::new()),
-            tags: None,
+            tags: PartialRecord::unknown(),
         };
 
         assert_matches!(action.validate(&schema), Ok(()));
@@ -1354,9 +1335,9 @@ mod test_validate {
         let schema = test_schema();
         let action = PartialEntity {
             uid: "Action::\"view\"".parse().unwrap(),
-            attrs: None,
+            attrs: PartialRecord::unknown(),
             ancestors: Some(HashSet::new()),
-            tags: Some(PartialRecord::new()),
+            tags: PartialRecord::unknown(),
         };
 
         assert_matches!(action.validate(&schema), Ok(()));
@@ -1367,12 +1348,12 @@ mod test_validate {
         let schema = test_schema();
         let action = PartialEntity {
             uid: "Action::\"view\"".parse().unwrap(),
-            attrs: Some(PartialRecord::from_iter([(
+            attrs: PartialRecord::from_iter([(
                 "unexpected_attr".into(),
                 AttrState::Value(Value::from("value")),
-            )])),
+            )]),
             ancestors: Some(HashSet::new()),
-            tags: Some(PartialRecord::new()),
+            tags: PartialRecord::unknown(),
         };
 
         assert_matches!(
@@ -1388,12 +1369,12 @@ mod test_validate {
         let schema = test_schema();
         let action = PartialEntity {
             uid: "Action::\"view\"".parse().unwrap(),
-            attrs: Some(PartialRecord::new()),
+            attrs: PartialRecord::unknown(),
             ancestors: Some(HashSet::new()),
-            tags: Some(PartialRecord::from_iter([(
+            tags: PartialRecord::from_iter([(
                 "unexpected_tag".into(),
                 AttrState::Value(Value::from("value")),
-            )])),
+            )]),
         };
 
         assert_matches!(
@@ -1409,9 +1390,9 @@ mod test_validate {
         let schema = test_schema();
         let action = PartialEntity {
             uid: "Action::\"view\"".parse().unwrap(),
-            attrs: Some(PartialRecord::new()),
+            attrs: PartialRecord::unknown(),
             ancestors: Some(HashSet::from_iter(["Action::\"other\"".parse().unwrap()])),
-            tags: Some(PartialRecord::new()),
+            tags: PartialRecord::unknown(),
         };
 
         assert_matches!(
@@ -1427,9 +1408,9 @@ mod test_validate {
         let schema = test_schema();
         let action = PartialEntity {
             uid: "Action::\"other\"".parse().unwrap(),
-            attrs: Some(PartialRecord::new()),
+            attrs: PartialRecord::unknown(),
             ancestors: Some(HashSet::new()),
-            tags: Some(PartialRecord::new()),
+            tags: PartialRecord::unknown(),
         };
 
         assert_matches!(
@@ -1445,9 +1426,9 @@ mod test_validate {
         let schema = test_schema();
         let entity = PartialEntity {
             uid: "UnknownType::\"test\"".parse().unwrap(),
-            attrs: None,
+            attrs: PartialRecord::unknown(),
             ancestors: None,
-            tags: None,
+            tags: PartialRecord::unknown(),
         };
 
         assert_matches!(
@@ -1463,9 +1444,9 @@ mod test_validate {
         let schema = test_schema();
         let entity = PartialEntity {
             uid: "User::\"alice\"".parse().unwrap(),
-            attrs: None,
+            attrs: PartialRecord::unknown(),
             ancestors: Some(HashSet::from_iter(["Resource::\"doc1\"".parse().unwrap()])),
-            tags: None,
+            tags: PartialRecord::unknown(),
         };
 
         assert_matches!(
@@ -1481,12 +1462,9 @@ mod test_validate {
         let schema = test_schema();
         let entity = PartialEntity {
             uid: "User::\"alice\"".parse().unwrap(),
-            attrs: Some(PartialRecord::from_iter([(
-                "name".into(),
-                AttrState::Value(Value::from(42)),
-            )])),
+            attrs: PartialRecord::from_iter([("name".into(), AttrState::Value(Value::from(42)))]),
             ancestors: None,
-            tags: None,
+            tags: PartialRecord::unknown(),
         };
 
         assert_matches!(
@@ -1502,12 +1480,12 @@ mod test_validate {
         let schema = test_schema();
         let entity = PartialEntity {
             uid: "User::\"alice\"".parse().unwrap(),
-            attrs: None,
+            attrs: PartialRecord::unknown(),
             ancestors: None,
-            tags: Some(PartialRecord::from_iter([(
+            tags: PartialRecord::from_iter([(
                 "department".into(),
                 AttrState::Value(Value::from(42)),
-            )])),
+            )]),
         };
 
         assert_matches!(
@@ -1526,9 +1504,9 @@ mod test_validate {
         let schema = test_schema();
         let entity = PartialEntity {
             uid: "Ext::\"x\"".parse().unwrap(),
-            attrs: None,
+            attrs: PartialRecord::unknown(),
             ancestors: None,
-            tags: None,
+            tags: PartialRecord::unknown(),
         };
 
         assert_matches!(
@@ -1544,9 +1522,9 @@ mod test_validate {
         let schema = test_schema();
         let entity = PartialEntity {
             uid: "User::\"alice\"".parse().unwrap(),
-            attrs: None,
+            attrs: PartialRecord::unknown(),
             ancestors: Some(HashSet::new()),
-            tags: None,
+            tags: PartialRecord::unknown(),
         };
 
         assert_matches!(entity.validate(&schema), Ok(()));
@@ -1558,9 +1536,9 @@ mod test_validate {
         let attrs = PartialRecord::from_iter([("name".into(), AttrState::Present)]);
         let entity = PartialEntity {
             uid: "User::\"alice\"".parse().unwrap(),
-            attrs: Some(attrs),
+            attrs,
             ancestors: Some(HashSet::new()),
-            tags: Some(PartialRecord::new()),
+            tags: PartialRecord::unknown(),
         };
 
         assert_matches!(entity.validate(&schema), Ok(()));
@@ -1575,12 +1553,12 @@ mod test_validate {
     fn invalid_entity_unexpected_attr_state(#[case] state: AttrState) {
         let entity = PartialEntity {
             uid: "User::\"alice\"".parse().unwrap(),
-            attrs: Some(PartialRecord::from_iter([
+            attrs: PartialRecord::from_iter([
                 ("name".into(), AttrState::Value(Value::from("Alice"))),
                 ("bogus".into(), state),
-            ])),
+            ]),
             ancestors: Some(HashSet::new()),
-            tags: Some(PartialRecord::new()),
+            tags: PartialRecord::unknown(),
         };
 
         assert_matches!(
@@ -1599,9 +1577,9 @@ mod test_validate {
     fn invalid_entity_tag_state_when_no_tags_declared(#[case] state: AttrState) {
         let entity = PartialEntity {
             uid: "Resource::\"r\"".parse().unwrap(),
-            attrs: Some(PartialRecord::new()),
+            attrs: PartialRecord::unknown(),
             ancestors: Some(HashSet::new()),
-            tags: Some(PartialRecord::from_iter([("bogus".into(), state)])),
+            tags: PartialRecord::from_iter([("bogus".into(), state)]),
         };
 
         assert_matches!(
@@ -1617,12 +1595,9 @@ mod test_validate {
         let schema = test_schema();
         let entity = PartialEntity {
             uid: "User::\"alice\"".parse().unwrap(),
-            attrs: Some(PartialRecord::from_iter([(
-                "name".into(),
-                AttrState::Absent,
-            )])),
+            attrs: PartialRecord::from_iter([("name".into(), AttrState::Absent)]),
             ancestors: Some(HashSet::new()),
-            tags: Some(PartialRecord::new()),
+            tags: PartialRecord::unknown(),
         };
 
         assert_matches!(
@@ -1638,9 +1613,9 @@ mod test_validate {
         let schema = test_schema();
         let entity = PartialEntity {
             uid: "Resource::\"r\"".parse().unwrap(),
-            attrs: Some(PartialRecord::new()),
+            attrs: PartialRecord::unknown(),
             ancestors: Some(HashSet::new()),
-            tags: Some(PartialRecord::new()),
+            tags: PartialRecord::unknown(),
         };
 
         assert_matches!(entity.validate(&schema), Ok(()));
@@ -1655,9 +1630,9 @@ mod test_validate {
         .0;
         PartialEntity {
             uid: "User::\"alice\"".parse().unwrap(),
-            attrs: Some(attrs),
+            attrs,
             ancestors: Some(HashSet::new()),
-            tags: None,
+            tags: PartialRecord::unknown(),
         }
         .validate(&schema)
     }
@@ -1682,7 +1657,7 @@ mod test_validate {
             @r#"in attribute `meta` on `User::"alice"`, type mismatch: partial record was expected to have type { "a" => (required) long, "b" => (optional) long }, but it states the undeclared attribute `c`"#
         );
         assert_snapshot!(
-            err("name", PartialRecord::new()),
+            err("name", PartialRecord::unknown()),
             @r#"in attribute `name` on `User::"alice"`, type mismatch: partial record was expected to have type string, but that type is not a record type"#
         );
     }
@@ -1764,7 +1739,7 @@ mod test_consistency {
             "parents" : [],
         });
         let concrete = PartialEntity::from_entity(parse_concrete_json(json), &schema()).unwrap();
-        let (attrs, tags) = (concrete.attrs().unwrap(), concrete.tags().unwrap());
+        let (attrs, tags) = (concrete.attrs(), concrete.tags());
         assert!(attrs.is_closed() && tags.is_closed());
         assert_eq!(tags.attr("t"), &AttrState::Value(0.into()));
         assert_eq!(tags.attr("other"), &AttrState::Absent);
@@ -1775,7 +1750,7 @@ mod test_consistency {
         )
         .unwrap();
         let partial = partial.get(&r#"A::"foo""#.parse().unwrap()).unwrap();
-        let (attrs, tags) = (partial.attrs().unwrap(), partial.tags().unwrap());
+        let (attrs, tags) = (partial.attrs(), partial.tags());
         assert!(attrs.is_closed());
         assert_eq!(attrs.attr("a"), &AttrState::Present);
         assert_eq!(attrs.attr("undeclared"), &AttrState::Absent);
@@ -1794,16 +1769,16 @@ mod test_consistency {
         .0;
         let e = PartialEntity::new(
             r#"U::"alice""#.parse().unwrap(),
+            PartialRecord::unknown(),
             None,
-            None,
-            Some(PartialRecord::from_iter([(
+            PartialRecord::from_iter([(
                 "t".into(),
                 AttrState::PartialRecord(PartialRecord::from_iter([])),
-            )])),
+            )]),
             &schema,
         )
         .unwrap();
-        let tags = e.tags().unwrap();
+        let tags = e.tags();
         assert_eq!(tags.attr("other"), &AttrState::Unknown);
         assert_eq!(
             tags.attr("t"),

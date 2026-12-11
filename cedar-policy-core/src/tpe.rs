@@ -273,7 +273,7 @@ action Delete appliesTo {
                 ty: "Document".parse().unwrap(),
                 eid: None,
             },
-            Some(std::iter::once(("hasMFA".into(), AttrState::Value(Value::from(true)))).collect()),
+            std::iter::once(("hasMFA".into(), AttrState::Value(Value::from(true)))).collect(),
             &rfc_schema(),
         )
         .unwrap()
@@ -284,9 +284,9 @@ action Delete appliesTo {
         PartialEntities::from_entities(
             [PartialEntity::new(
                 r#"User::"Alice""#.parse().unwrap(),
-                Some(PartialRecord::new()),
+                PartialRecord::unknown(),
                 Some(HashSet::new()),
-                None,
+                PartialRecord::unknown(),
                 &schema,
             )
             .unwrap()]
@@ -371,7 +371,7 @@ action Delete appliesTo {
                 ty: "Document".parse().unwrap(),
                 eid: None,
             },
-            Some(PartialRecord::new()),
+            PartialRecord::unknown(),
             &schema,
         )
         .unwrap();
@@ -509,7 +509,7 @@ when { principal in resource.editors };
                 ty: "List".parse().unwrap(),
                 eid: None,
             },
-            Some(PartialRecord::new()),
+            PartialRecord::unknown(),
             &schema(),
         )
         .unwrap()
