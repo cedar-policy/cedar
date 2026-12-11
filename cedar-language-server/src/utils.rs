@@ -109,7 +109,10 @@ pub(crate) fn to_range(source_span: &SourceSpan, src: &str) -> Range {
     let start_col = text.chars().rev().take_while(|&c| c != '\n').count();
 
     // Find valid character boundary at or before end
-    let end = (source_span.offset() + source_span.len()).min(src.len());
+    let end = source_span
+        .offset()
+        .saturating_add(source_span.len())
+        .min(src.len());
     let end = (0..=end)
         .rev()
         .find(|&i| src.is_char_boundary(i))
@@ -1536,6 +1539,15 @@ permit(
                     range.start.character, paren_char_idx, policy
                 );
             }
+        }
+
+        #[test]
+        fn to_range_handles_overflowing_span() {
+            let src = "permit(principal, action, resource);";
+            let span = SourceSpan::new(usize::MAX.into(), 10);
+            let range = to_range(&span, src);
+            similar_asserts::assert_eq!(range.start, Position::new(0, src.len() as u32));
+            similar_asserts::assert_eq!(range.end, Position::new(0, src.len() as u32));
         }
     }
 }
