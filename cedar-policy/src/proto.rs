@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-/// Protobuf structures for types in `cedar_policy_core` and `cedar_policy_validator`
+/// Protobuf structures for types in `cedar_policy_core`, `cedar_policy_validator` and, with `tpe`, TPE residuals
 pub mod models {
     mod cedar_policy_core {
         #![allow(
@@ -35,7 +35,19 @@ pub mod models {
         )]
         include!(concat!(env!("OUT_DIR"), "/cedar_policy_validator.rs"));
     }
+    #[cfg(feature = "tpe")]
+    mod cedar_policy_tpe {
+        #![allow(
+            missing_docs,
+            clippy::doc_markdown,
+            clippy::derive_partial_eq_without_eq,
+            reason = "generated code"
+        )]
+        include!(concat!(env!("OUT_DIR"), "/cedar_policy_tpe.rs"));
+    }
     pub use cedar_policy_core::*;
+    #[cfg(feature = "tpe")]
+    pub use cedar_policy_tpe::*;
     pub use cedar_policy_validator::*;
 }
 
@@ -53,6 +65,10 @@ mod validator;
 
 /// Conversions between proto types and `cedar_policy::api` types
 mod api;
+
+/// Conversions between proto types and `cedar_policy_core::tpe` residual types
+#[cfg(feature = "tpe")]
+mod tpe;
 
 /// `Protobuf` trait and associated utilities
 pub mod traits;

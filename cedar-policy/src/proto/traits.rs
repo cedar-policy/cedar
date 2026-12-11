@@ -58,8 +58,7 @@ pub enum EncodeError {
     /// The protobuf message could not be encoded (e.g., buffer too small)
     #[error(transparent)]
     Proto(#[from] prost::EncodeError),
-    /// The value has no protobuf representation, as a schema that still
-    /// declares some names `external` (RFC 116) does not.
+    /// The value has no protobuf representation.
     #[error(transparent)]
     Conversion(#[from] ProtobufConversionError),
 }
@@ -132,6 +131,8 @@ mod private {
     impl Sealed for api::Template {}
     impl Sealed for api::Expression {}
     impl Sealed for api::Request {}
+    #[cfg(feature = "tpe")]
+    impl Sealed for api::ResidualPolicySet {}
 }
 
 /// Trait allowing serializing and deserializing in protobuf format.
@@ -203,6 +204,25 @@ pub(crate) fn encode_to_vec<M: prost::Message + EncodeCheck + for<'a> From<&'a T
     thing: &T,
 ) -> Result<Vec<u8>, EncodeError> {
     let model = M::from(thing);
+    model.check_for_encode()?;
+    Ok(model.encode_to_vec())
+}
+
+/// Encode `thing` into a freshly-allocated buffer using the protobuf format
+/// `M`, where the conversion from `T` to `M` is fallible
+///
+/// # Errors
+///
+/// Returns [`EncodeError::Conversion`] if `thing` has no protobuf
+/// representation, and otherwise as [`encode_to_vec`].
+#[cfg(feature = "tpe")]
+pub(crate) fn try_encode_to_vec<
+    M: prost::Message + EncodeCheck + for<'a> TryFrom<&'a T, Error = ProtobufConversionError>,
+    T,
+>(
+    thing: &T,
+) -> Result<Vec<u8>, EncodeError> {
+    let model = M::try_from(thing)?;
     model.check_for_encode()?;
     Ok(model.encode_to_vec())
 }
@@ -288,6 +308,21 @@ impl TryValidate for api::Request {
     fn try_validate(self) -> Result<Self, Infallible> {
         // We don't actually do any additional validation on requests, the structural validation enforced
         // by types and the existing conversion is sufficient.
+        Ok(self)
+    }
+}
+
+#[cfg(feature = "tpe")]
+impl TryValidate for api::ResidualPolicySet {
+    type Err = ProtobufConversionError;
+    fn try_validate(self) -> Result<Self, ProtobufConversionError> {
+        for (id, p) in &self.0 {
+            super::tpe::validate_residual(&p.residual).map_err(|e| {
+                ProtobufConversionError::InvalidValue(format!(
+                    "invalid residual of policy `{id}`: {e}"
+                ))
+            })?;
+        }
         Ok(self)
     }
 }
@@ -517,6 +552,86 @@ impl EncodeCheck for models::Policy {
         let name_depth = euid_depth + 1; // entering Name inside EntityUid
         if name_depth > MAX_ENCODE_DEPTH {
             return Err(EncodeError::MaxDepthExceeded);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "tpe")]
+impl EncodeCheck for models::Residual {
+    fn check_for_encode_from_depth(&self, init: usize) -> Result<(), EncodeError> {
+        use models::residual::ResidualKind as Kind;
+        fn some<'a>(rs: &[&'a Option<Box<models::Residual>>]) -> Vec<&'a models::Residual> {
+            rs.iter().filter_map(|r| r.as_deref()).collect()
+        }
+        let mut stack: Vec<(&Self, usize)> = vec![(self, init)];
+        while let Some((r, depth)) = stack.pop() {
+            // `ty` and the `kind` message are one level below `r`, and their fields one more.
+            let child_depth = depth + 2;
+            if depth + 1 > MAX_ENCODE_DEPTH
+                || r.ty
+                    .as_ref()
+                    .is_some_and(|ty| depth + 1 + type_height(ty, &[]) > MAX_ENCODE_DEPTH)
+            {
+                return Err(EncodeError::MaxDepthExceeded);
+            }
+            let (children, adds_two): (Vec<&Self>, bool) = match &r.residual_kind {
+                None | Some(Kind::Var(_) | Kind::Error(_)) => (vec![], false),
+                // `val` is an `Expr` one level below `r`
+                Some(Kind::Val(val)) => {
+                    val.check_for_encode_from_depth(depth + 1)?;
+                    (vec![], false)
+                }
+                Some(Kind::If(msg)) => (
+                    some(&[&msg.test_expr, &msg.then_expr, &msg.else_expr]),
+                    false,
+                ),
+                Some(Kind::And(msg)) => (some(&[&msg.left, &msg.right]), false),
+                Some(Kind::Or(msg)) => (some(&[&msg.left, &msg.right]), false),
+                Some(Kind::UApp(msg)) => (some(&[&msg.expr]), false),
+                Some(Kind::BApp(msg)) => (some(&[&msg.left, &msg.right]), false),
+                Some(Kind::GetAttr(msg)) => (some(&[&msg.expr]), false),
+                Some(Kind::HasAttr(msg)) => (some(&[&msg.expr]), false),
+                Some(Kind::ExtHasAttr(msg)) => (some(&[&msg.expr]), false),
+                // PatternElem adds 2
+                Some(Kind::Like(msg)) => (some(&[&msg.expr]), !msg.pattern.is_empty()),
+                // `entity_type` adds 2
+                Some(Kind::Is(msg)) => (some(&[&msg.expr]), msg.entity_type.is_some()),
+                // `fn_name` adds 2
+                Some(Kind::ExtApp(msg)) => (msg.args.iter().collect(), msg.fn_name.is_some()),
+                Some(Kind::Set(msg)) => (msg.elements.iter().collect(), false),
+                Some(Kind::Record(msg)) => {
+                    // map<string, Residual> adds an extra map-entry wrapper message:
+                    // Record (+1) → map entry (+1) → Residual (+1) = +3 from parent Residual
+                    stack.extend(msg.items.values().map(|v| (v, depth + 3)));
+                    (vec![], false)
+                }
+            };
+            if adds_two && child_depth > MAX_ENCODE_DEPTH {
+                return Err(EncodeError::MaxDepthExceeded);
+            }
+            stack.extend(children.into_iter().map(|c| (c, child_depth)));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "tpe")]
+impl EncodeCheck for models::ResidualPolicy {
+    fn check_for_encode_from_depth(&self, init: usize) -> Result<(), EncodeError> {
+        if let Some(residual) = &self.residual {
+            residual.check_for_encode_from_depth(init + 1)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "tpe")]
+impl EncodeCheck for models::ResidualPolicySet {
+    fn check_for_encode_from_depth(&self, init: usize) -> Result<(), EncodeError> {
+        for policy in &self.policies {
+            // List: +1 for entering the list
+            policy.check_for_encode_from_depth(init + 1)?;
         }
         Ok(())
     }

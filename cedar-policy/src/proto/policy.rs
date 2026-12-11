@@ -143,26 +143,7 @@ impl TryFrom<models::TemplateBody> for ast::TemplateBody {
         Ok(ast::TemplateBody::new(
             ast::PolicyID::from_string(v.id),
             None,
-            v.annotations
-                .into_iter()
-                .map(|(key, value)| {
-                    ast::AnyId::from_normalized_str(&key)
-                        .map(|k| {
-                            (
-                                k,
-                                ast::Annotation {
-                                    val: value.into(),
-                                    loc: None,
-                                },
-                            )
-                        })
-                        .map_err(|e| {
-                            ProtobufConversionError::InvalidValue(format!(
-                                "invalid annotation key `{key}`: {e}"
-                            ))
-                        })
-                })
-                .collect::<Result<_, _>>()?,
+            decode_annotations(v.annotations)?,
             ast::Effect::from(effect),
             ast::PrincipalConstraint::try_from(
                 v.principal_constraint
@@ -183,16 +164,43 @@ impl TryFrom<models::TemplateBody> for ast::TemplateBody {
     }
 }
 
+pub(super) fn decode_annotations(
+    v: HashMap<String, String>,
+) -> Result<ast::Annotations, ProtobufConversionError> {
+    v.into_iter()
+        .map(|(key, value)| {
+            ast::AnyId::from_normalized_str(&key)
+                .map(|k| {
+                    (
+                        k,
+                        ast::Annotation {
+                            val: value.into(),
+                            loc: None,
+                        },
+                    )
+                })
+                .map_err(|e| {
+                    ProtobufConversionError::InvalidValue(format!(
+                        "invalid annotation key `{key}`: {e}"
+                    ))
+                })
+        })
+        .collect()
+}
+
+pub(super) fn encode_annotations<'a>(
+    annotations: impl Iterator<Item = (&'a ast::AnyId, &'a ast::Annotation)>,
+) -> HashMap<String, String> {
+    annotations
+        .map(|(key, value)| (key.as_ref().into(), value.as_ref().into()))
+        .collect()
+}
+
 impl From<&ast::TemplateBody> for models::TemplateBody {
     fn from(v: &ast::TemplateBody) -> Self {
-        let annotations: HashMap<String, String> = v
-            .annotations()
-            .map(|(key, value)| (key.as_ref().into(), value.as_ref().into()))
-            .collect();
-
         Self {
             id: v.id().as_ref().to_string(),
-            annotations,
+            annotations: encode_annotations(v.annotations()),
             effect: models::Effect::from(&v.effect()).into(),
             principal_constraint: Some(models::PrincipalOrResourceConstraint::from(
                 v.principal_constraint(),

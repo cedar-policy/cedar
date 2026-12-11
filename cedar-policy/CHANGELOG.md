@@ -19,6 +19,10 @@ Cedar Language Version: TBD
 - Implemented [RFC 71 (trailing commas)](https://github.com/cedar-policy/rfcs/blob/main/text/0071-trailing-commas.md)
   for bracketed lists in the Cedar schema syntax: entity type lists (`in [A, B,]`, `principal: [A, B,]`),
   action parent lists (`in ["a", "b",]`) and enum choices (`enum ["a", "b",]`). (#1605)
+- For the experimental `tpe` feature, `TpeResponse::residual_policy_set` returns a `ResidualPolicySet` that can be
+  reauthorized with `ResidualPolicySet::is_authorized` and, with the `protobufs` feature, encodes to protobuf even
+  when residuals contain errors. `is_authorized` performs no consistency or schema checks; use it only for
+  requests that complete the original partial request. (#2605)
 
 ### Changed
 

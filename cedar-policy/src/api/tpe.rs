@@ -666,6 +666,77 @@ impl TpeResponse<'_> {
     }
 }
 
+/// The residual policies of a [`TpeResponse`].
+///
+/// It can be reauthorized without the partial request, partial entities, or
+/// schema. With the `protobufs` feature, it can be encoded to protobuf with
+/// `Protobuf`, even when residuals contain errors.
+///
+/// Note that when calling [`ResidualPolicySet::is_authorized`] we do not have
+/// the original schema, partial request, and partial entities, so we cannot
+/// check that the concrete request and entities are valid and consistent. It is the
+/// caller's responsibility to ensure these conditions are satisfied. Failing to
+/// do so may result in incorrect authorization decisions.
+/// [`TpeResponse::reauthorize`] checks these conditions, making it the safer
+/// interface when not serializing through protobuf.
+#[doc = include_str!("../../experimental_warning.md")]
+#[derive(Debug, Clone)]
+pub struct ResidualPolicySet(pub(crate) BTreeMap<ast::PolicyID, ResidualPolicyEntry>);
+
+/// A residual policy in a [`ResidualPolicySet`].
+#[derive(Debug, Clone)]
+pub(crate) struct ResidualPolicyEntry {
+    pub(crate) effect: ast::Effect,
+    pub(crate) annotations: ast::Annotations,
+    pub(crate) residual: tpe::residual::Residual,
+}
+
+impl TpeResponse<'_> {
+    /// Get all residual policies, including concretely `true`, `false`, and
+    /// error residuals, as a [`ResidualPolicySet`].
+    pub fn residual_policy_set(&self) -> ResidualPolicySet {
+        ResidualPolicySet(
+            self.0
+                .policies()
+                .map(|p| {
+                    let policy = ast::Policy::from(p.clone());
+                    let entry = ResidualPolicyEntry {
+                        effect: p.get_effect(),
+                        annotations: policy.annotations_arc().as_ref().clone(),
+                        residual: p.as_residual().clone(),
+                    };
+                    (p.get_policy_id().clone(), entry)
+                })
+                .collect(),
+        )
+    }
+}
+
+impl ResidualPolicySet {
+    /// Authorize `request` against the residual policies.
+    ///
+    /// For a request that completes the partial request, this gives the same
+    /// response as [`TpeResponse::reauthorize`]. Unlike `reauthorize`, this
+    /// doesn't check the request and entities for validity with the schema or
+    /// consistency with the partial request. It is the caller's responsibility
+    /// to ensure these conditions are met.
+    pub fn is_authorized(&self, request: &Request, entities: &Entities) -> api::Response {
+        #[expect(
+            clippy::expect_used,
+            reason = "`PolicySet::try_from_iter` only fails on duplicate ids, but the ids are the keys of a map"
+        )]
+        let policies = ast::PolicySet::try_from_iter(self.0.iter().map(|(id, p)| {
+            p.residual
+                .clone()
+                .to_policy(id.clone(), p.effect, p.annotations.clone())
+        }))
+        .expect("policy ids are distinct");
+        cedar_policy_core::authorizer::Authorizer::new()
+            .is_authorized(request.0.clone(), &policies, &entities.0)
+            .into()
+    }
+}
+
 /// Entity loader trait for batched evaluation.
 ///
 /// Loads entities on demand, returning `None` for missing entities.
@@ -3099,6 +3170,55 @@ when { principal in resource.admins };
                 .unwrap()
                 .collect();
             assert_eq!(actions, Vec::new(),);
+        }
+    }
+
+    /// `ResidualPolicySet::is_authorized` gives the same response as
+    /// `TpeResponse::reauthorize`, including for error residuals.
+    #[test]
+    fn residual_policy_set_is_authorized() {
+        let (schema, _) = Schema::from_cedarschema_str(
+            "entity User; action View appliesTo { principal: User, resource: User, context: { flag: Bool } };",
+        )
+        .unwrap();
+        let policies = crate::PolicySet::from_str(
+            "permit(principal, action, resource) when { context.flag };
+            forbid(principal, action, resource) when { context.flag && 9223372036854775807 + 1 > 0 };",
+        )
+        .unwrap();
+        let alice: crate::EntityUid = r#"User::"alice""#.parse().unwrap();
+        let view: crate::EntityUid = r#"Action::"View""#.parse().unwrap();
+        let entities = schema.action_entities().unwrap();
+        let partial_entities =
+            crate::PartialEntities::from_concrete(entities.clone(), &schema).unwrap();
+        let request = crate::PartialRequest::new(
+            crate::PartialEntityUid::from_concrete(alice.clone()),
+            view.clone(),
+            crate::PartialEntityUid::from_concrete(alice.clone()),
+            None,
+            &schema,
+        )
+        .unwrap();
+        let response = policies.tpe(&request, &partial_entities, &schema).unwrap();
+        let residuals = response.residual_policy_set();
+        for flag in [true, false] {
+            let context =
+                crate::Context::from_pairs([("flag".into(), RestrictedExpression::new_bool(flag))])
+                    .unwrap();
+            let request = crate::Request::new(
+                alice.clone(),
+                view.clone(),
+                alice.clone(),
+                context,
+                Some(&schema),
+            )
+            .unwrap();
+            let expected = response.reauthorize(&request, &entities).unwrap();
+            let actual = residuals.is_authorized(&request, &entities);
+            assert_eq!(actual, expected);
+            // The erroring `forbid` does not apply.
+            assert_eq!(actual.decision() == crate::Decision::Allow, flag);
+            assert_eq!(actual.diagnostics().errors().count(), usize::from(flag));
         }
     }
 
