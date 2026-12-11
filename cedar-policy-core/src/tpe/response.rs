@@ -430,7 +430,7 @@ mod tests {
             parse_partial_euid(r#"Auth::User::"1""#),
             parse_euid(r#"Auth::Action::"AssumeRole""#).unwrap(),
             parse_partial_euid("Auth::Role"),
-            Some(PartialRecord::new()),
+            PartialRecord::unknown(),
             &schema(),
         )
         .unwrap()

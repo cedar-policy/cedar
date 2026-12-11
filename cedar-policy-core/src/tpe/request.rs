@@ -186,19 +186,19 @@ pub struct PartialRequest {
     /// Resource associated with the request
     resource: PartialEntityUID,
 
-    /// Context associated with the request.
-    /// `None` means the entire context is unknown and will result in a residual.
-    /// `Some(record)` allows per-field partial information.
-    context: Option<PartialRecord>,
+    /// Context, closed against the action's context type (see [`PartialRecord::close`]).
+    context: PartialRecord,
 }
 
 impl PartialRequest {
     /// Create a well-formed `PartialRequest` (i.e., it conforms to the schema)
+    ///
+    /// Use [`PartialRecord::unknown`] for `context` when nothing is known about it.
     pub fn new(
         principal: PartialEntityUID,
         action: EntityUID,
         resource: PartialEntityUID,
-        context: Option<PartialRecord>,
+        context: PartialRecord,
         schema: &ValidatorSchema,
     ) -> Result<Self, PartialRequestValidationError> {
         let mut req = Self {
@@ -209,10 +209,8 @@ impl PartialRequest {
         };
         req.validate(schema)?;
         // The context is valid, so close it against its declared type.
-        if let (Some(ctx), Some(Type::Record { attrs, .. })) =
-            (&req.context, schema.context_type(&req.action))
-        {
-            req.context = Some(ctx.close(attrs));
+        if let Some(Type::Record { attrs, .. }) = schema.context_type(&req.action) {
+            req.context = req.context.close(attrs);
         }
         Ok(req)
     }
@@ -226,9 +224,9 @@ impl PartialRequest {
         context: Option<Arc<BTreeMap<SmolStr, Value>>>,
         schema: &ValidatorSchema,
     ) -> Result<Self, RequestValidationError> {
-        let partial = context
-            .as_ref()
-            .map(|c| PartialRecord::concrete_context_for_action(c, &action, schema));
+        let partial = context.as_ref().map_or_else(PartialRecord::unknown, |c| {
+            PartialRecord::concrete_context_for_action(c, &action, schema)
+        });
         Self::new(principal, action, resource, partial, schema).map_err(|e| match e {
             PartialRequestValidationError::Concrete(e) => e,
             PartialRequestValidationError::InvalidContext(e) => InvalidContextError {
@@ -278,8 +276,8 @@ impl PartialRequest {
             .validate(schema)
             .map_err(|e| e.into_resource_error())?;
         // A defined action always has a context type.
-        if let (Some(context), Some(ty)) = (&self.context, action_id.context_type()) {
-            self.validate_context(context, ty, schema)?;
+        if let Some(ty) = action_id.context_type() {
+            self.validate_context(&self.context, ty, schema)?;
         }
         Ok(())
     }
@@ -337,10 +335,8 @@ impl PartialRequest {
 
         match &request.context {
             Some(Context::Value(c)) => {
-                if let Some(ctx) = &self.context {
-                    if !ctx.check_consistency(c.as_ref()) {
-                        return Err(RequestConsistencyError::InconsistentContext);
-                    }
+                if !self.context.check_consistency(c.as_ref()) {
+                    return Err(RequestConsistencyError::InconsistentContext);
                 }
             }
             Some(Context::RestrictedResidual { .. }) => {
@@ -379,8 +375,8 @@ impl PartialRequest {
     }
 
     /// Get the `context`
-    pub fn context(&self) -> Option<&PartialRecord> {
-        self.context.as_ref()
+    pub fn context(&self) -> &PartialRecord {
+        &self.context
     }
 }
 
@@ -436,8 +432,9 @@ mod invalid_requests {
             parse_partial_euid(principal),
             action.clone(),
             parse_partial_euid(resource),
-            context
-                .map(|c| PartialRecord::concrete_context_for_action(c.as_ref(), &action, &schema)),
+            context.map_or_else(PartialRecord::unknown, |c| {
+                PartialRecord::concrete_context_for_action(c.as_ref(), &action, &schema)
+            }),
             &schema,
         )
         .expect_err("should fail to validate");
@@ -594,10 +591,7 @@ mod invalid_requests {
             parse_partial_euid("A"),
             action,
             parse_partial_euid("B"),
-            Some(PartialRecord::from_iter([(
-                "bogus".into(),
-                crate::tpe::value::AttrState::Absent,
-            )])),
+            PartialRecord::from_iter([("bogus".into(), crate::tpe::value::AttrState::Absent)]),
             &schema(),
         )
         .expect_err("should fail to validate");
@@ -874,7 +868,7 @@ mod partial_context_euids {
             parse_partial_euid(r#"User::"a""#),
             action,
             parse_partial_euid(r#"Doc::"d""#),
-            Some(context),
+            context,
             &schema(),
         )
         .map(|_| ())

@@ -46,17 +46,17 @@ fn request(schema: &ValidatorSchema, context: Option<PartialRecord>) -> PartialR
         parse_partial_euid(r#"User::"alice""#),
         uid("Action", "Read"),
         parse_partial_euid(r#"Document::"doc""#),
-        context,
+        context.unwrap_or_else(PartialRecord::unknown),
         schema,
     )
     .expect("request should conform to the schema")
 }
 
-/// The schema parsed from `src`, and a [`request`] with an empty context.
+/// The schema parsed from `src`, and a [`request`] with an unknown context.
 #[track_caller]
 fn env(src: &str) -> (ValidatorSchema, PartialRequest) {
     let schema = schema(src);
-    let req = request(&schema, Some(PartialRecord::new()));
+    let req = request(&schema, None);
     (schema, req)
 }
 
@@ -74,20 +74,20 @@ fn entity(
     attrs: Option<PartialRecord>,
     tags: Option<PartialRecord>,
 ) -> PartialEntity {
-    PartialEntity::new(uid(ty, id), attrs, Some(HashSet::new()), tags, schema)
-        .expect("entity should conform to the schema")
+    PartialEntity::new(
+        uid(ty, id),
+        attrs.unwrap_or_else(PartialRecord::unknown),
+        Some(HashSet::new()),
+        tags.unwrap_or_else(PartialRecord::unknown),
+        schema,
+    )
+    .expect("entity should conform to the schema")
 }
 
-/// An entity whose attributes and tags are known, but none are stated.
+/// An entity about whose attributes and tags nothing is stated.
 #[track_caller]
 fn empty_entity(schema: &ValidatorSchema, ty: &str, id: &str) -> PartialEntity {
-    entity(
-        schema,
-        ty,
-        id,
-        Some(PartialRecord::new()),
-        Some(PartialRecord::new()),
-    )
+    entity(schema, ty, id, None, None)
 }
 
 /// Partially evaluate the single policy in `policy` and return its residual.
@@ -138,7 +138,7 @@ fn record(fields: impl IntoIterator<Item = (impl Into<SmolStr>, AttrState)>) -> 
 
 /// A record attribute about which nothing is known beyond its declared type.
 fn unknown_record() -> AttrState {
-    AttrState::PartialRecord(PartialRecord::new())
+    AttrState::PartialRecord(PartialRecord::unknown())
 }
 
 /// A [`PartialRecord`] from (key, attribute) pairs.
@@ -163,13 +163,7 @@ mod partial_attr_tests {
         cond: &str,
     ) -> String {
         let (schema, req) = env(SCHEMA);
-        let doc = entity(
-            &schema,
-            "Document",
-            "doc",
-            Some(rec(doc_attrs)),
-            Some(PartialRecord::new()),
-        );
+        let doc = entity(&schema, "Document", "doc", Some(rec(doc_attrs)), None);
         let alice = entity(
             &schema,
             "User",
@@ -233,7 +227,7 @@ mod nested_partial_attr_tests {
             "Document",
             "doc",
             Some(rec([("meta", meta), ("public", val(true))])),
-            Some(PartialRecord::new()),
+            None,
         );
         eval_to_cedar(
             &schema,
@@ -311,13 +305,7 @@ mod partial_record_tag_tests {
             entity Document;
             action Read appliesTo { principal: User, resource: Document, context: {} };
         "#);
-        let alice = entity(
-            &schema,
-            "User",
-            "alice",
-            Some(PartialRecord::new()),
-            Some(rec([("info", info)])),
-        );
+        let alice = entity(&schema, "User", "alice", None, Some(rec([("info", info)])));
         eval_to_cedar(
             &schema,
             &req,
@@ -367,7 +355,7 @@ mod optional_attr_tests {
             entity Document;
             action Read appliesTo { principal: User, resource: Document, context: {} };
         "#);
-        let alice = entity(&schema, "User", "alice", attrs, Some(PartialRecord::new()));
+        let alice = entity(&schema, "User", "alice", attrs, None);
         eval_to_cedar(
             &schema,
             &req,
@@ -415,7 +403,7 @@ mod optional_attr_tests {
     fn test_required_attr_unstated() {
         let cond = r#"principal has name && principal.name == "Alice""#;
         assert_snapshot!(
-            eval(Some(PartialRecord::new()), cond),
+            eval(Some(PartialRecord::unknown()), cond),
             @r#"User::"alice".name == "Alice""#
         );
         assert_snapshot!(eval(None, "principal has name"), @"true");
@@ -440,7 +428,7 @@ mod nested_optional_attr_tests {
             "Document",
             "doc",
             Some(rec([("meta", record(meta))])),
-            Some(PartialRecord::new()),
+            None,
         );
         eval_to_cedar(
             &schema,
@@ -496,7 +484,7 @@ mod ext_has_attr_partial_attr_tests {
             "Document",
             "doc",
             Some(rec([("meta", meta), ("link", link)])),
-            Some(PartialRecord::new()),
+            None,
         );
         let leaf =
             leaf.map(|value| entity(&schema, "Leaf", "l", Some(rec([("value", value)])), None));
@@ -623,18 +611,12 @@ mod iterated_eval_tests {
                 "meta",
                 record([("other", uid_val("Other", "o")), ("level", level)]),
             )])),
-            Some(PartialRecord::new()),
+            None,
         )
     }
 
     fn other(schema: &ValidatorSchema) -> PartialEntity {
-        entity(
-            schema,
-            "Other",
-            "o",
-            Some(rec([("data", val(42))])),
-            Some(PartialRecord::new()),
-        )
+        entity(schema, "Other", "o", Some(rec([("data", val(42))])), None)
     }
 
     /// Interpret `cond` against the `round1` entities, then interpret the resulting residual again
@@ -744,7 +726,7 @@ mod nested_concrete_record_tests {
                     ("tag", AttrState::Present),
                 ]),
             )])),
-            Some(PartialRecord::new()),
+            None,
         );
         let doc = empty_entity(&schema, "Document", "doc");
         super::residual(&schema, &req, [alice, doc], &permit_when(cond))

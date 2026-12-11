@@ -182,9 +182,9 @@ impl FromIterator<(SmolStr, AttrState)> for PartialRecord {
 }
 
 impl PartialRecord {
-    /// Construct an empty, open `PartialRecord`
-    #[cfg(test)]
-    pub(crate) fn new() -> Self {
+    /// A record about which nothing is known: it lists no attributes and is open, so every
+    /// attribute is `Unknown` until the schema is applied
+    pub fn unknown() -> Self {
         Self::default()
     }
 
@@ -528,7 +528,7 @@ mod tests {
     fn close_fills_in_from_declared_types() {
         let rec = PartialRecord::from_iter([(
             "rec".into(),
-            AttrState::PartialRecord(PartialRecord::new()),
+            AttrState::PartialRecord(PartialRecord::unknown()),
         )])
         .close(&close_test_attrs());
         assert!(rec.is_closed());
@@ -568,9 +568,11 @@ mod tests {
     /// An open record nested in a closed one is still filled in from its type.
     #[test]
     fn close_fills_open_record_nested_in_closed() {
-        let rec =
-            PartialRecord::closed([("rec".into(), AttrState::PartialRecord(PartialRecord::new()))])
-                .close(&close_test_attrs());
+        let rec = PartialRecord::closed([(
+            "rec".into(),
+            AttrState::PartialRecord(PartialRecord::unknown()),
+        )])
+        .close(&close_test_attrs());
         assert_eq!(
             rec.attr("rec"),
             &AttrState::PartialRecord(PartialRecord::closed([
