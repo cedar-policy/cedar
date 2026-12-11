@@ -108,27 +108,20 @@ impl PartialEntity {
         value: Entity,
         schema: &ValidatorSchema,
     ) -> Result<Self, EntitiesError> {
-        let entity_type = schema
-            .get_entity_type(value.uid().entity_type())
-            .ok_or_else(|| {
-                EntityValidationError::from(EntitySchemaConformanceError::unexpected_entity_type(
-                    &CoreSchema::new(schema),
-                    value.uid().clone(),
-                ))
-            })?;
         let (uid, attrs, ancestors, mut parents, tags) = value.into_inner();
         parents.extend(ancestors);
-        let attrs = PartialRecord::from_concrete_record(
-            &attrs
+        // Concrete attributes and tags are closed; `Self::new` closes them against the schema.
+        let attrs = PartialRecord::closed(
+            attrs
                 .into_iter()
-                .map(|(a, v)| Ok((a, Value::try_from(v)?)))
-                .collect::<Result<BTreeMap<_, _>, EntitiesError>>()?,
-            entity_type.attributes(),
+                .map(|(a, v)| Ok((a, AttrState::Value(Value::try_from(v)?))))
+                .collect::<Result<Vec<_>, EntitiesError>>()?,
         );
-        let tags = tags
-            .into_iter()
-            .map(|(a, v)| Ok((a, AttrState::Value(Value::try_from(v)?))))
-            .collect::<Result<PartialRecord, EntitiesError>>()?;
+        let tags = PartialRecord::closed(
+            tags.into_iter()
+                .map(|(a, v)| Ok((a, AttrState::Value(Value::try_from(v)?))))
+                .collect::<Result<Vec<_>, EntitiesError>>()?,
+        );
         Self::new(uid, Some(attrs), Some(parents), Some(tags), schema)
     }
 
@@ -146,11 +139,12 @@ impl PartialEntity {
             )
             .into());
         }
+        // Concrete, so closed.
         Self::new(
             e.uid().clone(),
-            Some(PartialRecord::new()),
+            Some(PartialRecord::closed([])),
             Some(e.ancestors().cloned().collect()),
-            Some(PartialRecord::new()),
+            Some(PartialRecord::closed([])),
             schema,
         )
     }
@@ -172,13 +166,14 @@ impl PartialEntity {
         tags: Option<PartialRecord>,
         schema: &ValidatorSchema,
     ) -> Result<Self, EntitiesError> {
-        let e = Self {
+        let mut e = Self {
             uid,
             attrs,
             ancestors,
             tags,
         };
         e.validate(schema)?;
+        e.close(schema);
         Ok(e)
     }
 
@@ -390,6 +385,22 @@ impl PartialEntity {
             .as_mut()
             .expect("should not be unknown")
             .insert(uid);
+    }
+
+    /// Apply the schema to this entity's attributes and tags, as by [`PartialRecord::close`].
+    ///
+    /// Closes records in tag values against the tag type. The tag key set is unchanged, since the
+    /// schema declares none.
+    fn close(&mut self, schema: &ValidatorSchema) {
+        let Some(et) = schema.get_entity_type(self.uid.entity_type()) else {
+            return;
+        };
+        if let Some(attrs) = &self.attrs {
+            self.attrs = Some(attrs.close(et.attributes()));
+        }
+        if let (Some(tags), Some(tag_ty)) = (&self.tags, et.tag_type()) {
+            self.tags = Some(tags.close_values(tag_ty));
+        }
     }
 
     /// Validate `self` according to `schema`
@@ -844,9 +855,9 @@ impl PartialEntities {
                 uid.clone(),
                 PartialEntity {
                     uid: uid.clone(),
-                    attrs: Some(PartialRecord::new()),
+                    attrs: Some(PartialRecord::closed([])),
                     ancestors: Some(ancestors),
-                    tags: Some(PartialRecord::new()),
+                    tags: Some(PartialRecord::closed([])),
                 },
             );
         }
@@ -861,7 +872,12 @@ impl PartialEntities {
             .map_err(|e| JsonDeserializationError::Concrete(e.into()))?;
         let parsed = entities
             .into_iter()
-            .map(|e| parse_ejson(e, schema))
+            .map(|e| {
+                parse_ejson(e, schema).map(|mut e| {
+                    e.close(schema);
+                    e
+                })
+            })
             .collect::<Result<Vec<_>, _>>()?;
         Self::from_entities_map(Self::collect_unique(parsed.into_iter())?, schema, true)
     }
@@ -1057,10 +1073,7 @@ mod tests {
             PartialEntities::from_json_value(json, &two_type_schema()),
             Ok(entities) => {
                 let e = entities.get(&uid.parse().unwrap()).unwrap();
-                assert_eq!(
-                    get(e),
-                    Some(&PartialRecord::from_iter([(key.into(), AttrState::Value(1.into()))]))
-                );
+                assert_eq!(get(e).map(|r| r.attr(key)), Some(&AttrState::Value(1.into())));
             }
         );
     }
@@ -1108,8 +1121,8 @@ mod tests {
         assert_matches!(
             PartialEntity::from_entity(action_entity(vec![], vec![]), &basic_schema()),
             Ok(e) => {
-                assert_eq!(e.attrs(), Some(&PartialRecord::new()));
-                assert_eq!(e.tags(), Some(&PartialRecord::new()));
+                assert_eq!(e.attrs(), Some(&PartialRecord::closed([])));
+                assert_eq!(e.tags(), Some(&PartialRecord::closed([])));
             }
         );
     }
@@ -1716,7 +1729,11 @@ mod test_consistency {
         ast::Entity,
         entities::{Entities, EntityJsonParser, TCComputation},
         extensions::Extensions,
-        tpe::{self, entities::PartialEntities},
+        tpe::{
+            self,
+            entities::{PartialEntities, PartialEntity},
+            value::{AttrState, PartialRecord},
+        },
         validator::ValidatorSchema,
     };
 
@@ -1734,6 +1751,67 @@ mod test_consistency {
         let eparser: EntityJsonParser<'_, '_> =
             EntityJsonParser::new(None, Extensions::all_available(), TCComputation::ComputeNow);
         eparser.single_from_json_value(entity_json).unwrap()
+    }
+
+    /// A concrete entity has closed attributes and tags. A partial entity parsed with the schema
+    /// has closed attributes, filled in from the schema, but open tags.
+    #[test]
+    fn concrete_closed_partial_tags_open() {
+        let json = serde_json::json!({
+            "uid" : { "type" : "A", "id" : "foo", },
+            "attrs": { "a": false },
+            "tags" : { "t": 0 },
+            "parents" : [],
+        });
+        let concrete = PartialEntity::from_entity(parse_concrete_json(json), &schema()).unwrap();
+        let (attrs, tags) = (concrete.attrs().unwrap(), concrete.tags().unwrap());
+        assert!(attrs.is_closed() && tags.is_closed());
+        assert_eq!(tags.attr("t"), &AttrState::Value(0.into()));
+        assert_eq!(tags.attr("other"), &AttrState::Absent);
+
+        let partial = PartialEntities::from_json_value(
+            serde_json::json!([{ "uid": {"type":"A","id":"foo"}, "attrs": {}, "tags": {} }]),
+            &schema(),
+        )
+        .unwrap();
+        let partial = partial.get(&r#"A::"foo""#.parse().unwrap()).unwrap();
+        let (attrs, tags) = (partial.attrs().unwrap(), partial.tags().unwrap());
+        assert!(attrs.is_closed());
+        assert_eq!(attrs.attr("a"), &AttrState::Present);
+        assert_eq!(attrs.attr("undeclared"), &AttrState::Absent);
+        assert!(!tags.is_closed());
+        assert_eq!(tags.attr("t"), &AttrState::Unknown);
+    }
+
+    /// Records in tag values are filled in from the tag type, but the tag keys stay open.
+    #[test]
+    fn record_tag_values_closed() {
+        let schema = ValidatorSchema::from_cedarschema_str(
+            "entity U tags { a: Long, b?: Long };",
+            Extensions::all_available(),
+        )
+        .unwrap()
+        .0;
+        let e = PartialEntity::new(
+            r#"U::"alice""#.parse().unwrap(),
+            None,
+            None,
+            Some(PartialRecord::from_iter([(
+                "t".into(),
+                AttrState::PartialRecord(PartialRecord::from_iter([])),
+            )])),
+            &schema,
+        )
+        .unwrap();
+        let tags = e.tags().unwrap();
+        assert_eq!(tags.attr("other"), &AttrState::Unknown);
+        assert_eq!(
+            tags.attr("t"),
+            &AttrState::PartialRecord(PartialRecord::closed([
+                ("a".into(), AttrState::Present),
+                ("b".into(), AttrState::Unknown),
+            ]))
+        );
     }
 
     #[test]
