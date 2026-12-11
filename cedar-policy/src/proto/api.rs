@@ -146,6 +146,16 @@ impl traits::Protobuf for api::PolicySet {
     }
 }
 
+#[cfg(feature = "tpe")]
+impl traits::Protobuf for api::ResidualPolicySet {
+    fn encode(&self) -> Result<Vec<u8>, traits::EncodeError> {
+        traits::try_encode_to_vec::<models::ResidualPolicySet, _>(self)
+    }
+    fn decode_unchecked(buf: impl prost::bytes::Buf) -> Result<Self, traits::DecodeError> {
+        traits::try_decode::<models::ResidualPolicySet, _, Self>(buf)
+    }
+}
+
 #[cfg(test)]
 mod roundtrip_test {
     use super::models;

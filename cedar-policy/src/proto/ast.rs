@@ -24,11 +24,12 @@ use itertools::Itertools;
 use smol_str::ToSmolStr;
 use std::{collections::HashSet, sync::Arc};
 
-/// Error converting a protobuf model type into a Cedar type.
+/// Error converting between a protobuf model type and a Cedar type.
 ///
-/// This indicates the protobuf message was well-formed at the wire level but
-/// contained semantically invalid data (e.g. missing required fields, invalid
-/// identifiers, unsupported features).
+/// When decoding, the message was well-formed at the wire level but contained
+/// semantically invalid data (e.g. missing required fields, invalid
+/// identifiers, unsupported features). When encoding, the value has no
+/// protobuf representation.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ProtobufConversionError {
@@ -542,6 +543,21 @@ impl From<&ast::Expr> for models::Expr {
 impl From<&ast::Value> for models::Expr {
     fn from(v: &ast::Value) -> Self {
         (&ast::Expr::from(v.clone())).into()
+    }
+}
+
+impl TryFrom<models::Expr> for ast::Value {
+    type Error = ProtobufConversionError;
+    fn try_from(v: models::Expr) -> Result<Self, Self::Error> {
+        let expr = ast::Expr::try_from(v)?;
+        let restricted = ast::BorrowedRestrictedExpr::new(&expr).map_err(|e| {
+            ProtobufConversionError::InvalidValue(format!("invalid restricted expr: {e}"))
+        })?;
+        RestrictedEvaluator::new(Extensions::all_available())
+            .interpret(restricted)
+            .map_err(|e| {
+                ProtobufConversionError::InvalidValue(format!("error interpreting value: {e}"))
+            })
     }
 }
 
