@@ -371,7 +371,7 @@ impl Evaluator<'_> {
             }
             ResidualKind::HasAttr { expr, attr } => {
                 let expr = self.interpret(expr);
-                if let Some(v) = try_decide_has_residual(self, &expr, attr) {
+                if let Some(v) = self.try_decide_has_residual(&expr, attr) {
                     return mk_concrete(v.into());
                 }
                 match &expr {
@@ -392,7 +392,7 @@ impl Evaluator<'_> {
                 }
                 let mut iter = attrs.iter().peekable();
                 while let Some(attr) = iter.next() {
-                    let attr_ty = match try_decide_has_residual(self, &current, attr) {
+                    let attr_ty = match self.try_decide_has_residual(&current, attr) {
                         Some(false) => return mk_concrete(false.into()),
                         // The last attribute is only checked for membership, never dereferenced.
                         Some(true) if iter.peek().is_none() => break,
@@ -610,6 +610,24 @@ impl Evaluator<'_> {
             },
         }
     }
+
+    /// Decide `expr has attr`, if possible, from the type, schema, and partial attribute
+    /// information.
+    fn try_decide_has_residual(&self, expr: &Residual, attr: &str) -> Option<bool> {
+        if expr.can_error_assuming_well_formed()
+            || !matches!(expr.ty(), Type::Record { .. } | Type::Entity(_))
+        {
+            // `expr` might error or isn't a record/entity, so only explicit partial information
+            // can decide `has`.
+            return self.attr_state_at(expr, attr).try_decide_exists();
+        }
+        // The residual can't error and cannot have `attr`, so `has` is always `false`.
+        // No analogous reduction to `true`: `has` is `false` on a missing entity.
+        (Type::has_declared_entity_types(self.schema, expr.ty())
+            && !Type::may_have_attr(self.schema, expr.ty(), attr))
+        .then_some(false)
+        .or_else(|| self.attr_state_at(expr, attr).try_decide_exists())
+    }
 }
 
 /// Given an `is` expression applied to a residual, reduce it to a value if
@@ -655,25 +673,6 @@ fn try_decide_binary_residual(
         _ => return None,
     };
     must_be_false.then(|| false.into())
-}
-
-/// Given a `has` expression applied to a residual, reduce it to a value if
-/// possible, using only the residual's type and `schema`.
-fn try_decide_has_residual(eval: &Evaluator<'_>, expr: &Residual, attr: &str) -> Option<bool> {
-    if expr.can_error_assuming_well_formed()
-        || !matches!(expr.ty(), Type::Record { .. } | Type::Entity(_))
-    {
-        // Expr might error, so we can't use the type to decide the `has`, but
-        // we can still use the explicit partial attribute information.
-        return eval.attr_state_at(expr, attr).try_decide_exists();
-    }
-    // The residual can't error and cannot have `attr`, so `has` is always `false`.
-    // We can't have an analogous reduction to `true` because the concrete semantics
-    // for `has` is `false` when the entity isn't present.
-    (Type::has_declared_entity_types(eval.schema, expr.ty())
-        && !Type::may_have_attr(eval.schema, expr.ty(), attr))
-    .then_some(false)
-    .or_else(|| eval.attr_state_at(expr, attr).try_decide_exists())
 }
 
 /// If the value is an extension value, rebuild the
@@ -1899,7 +1898,7 @@ mod tests {
             interpret_typed_str_to_str(r#"(resource.b && E::"0" has s) && E::"0".s == context.x"#),
             @r#"resource.b && ("foo" == context.x)"#
         );
-        // `E::"1"` has empty attrs, but TPE treats anything that's not explicitly absent as unknown
+        // `E::"1"` has empty attrs, so the omitted optional `s` is unknown
         assert_snapshot!(
             interpret_typed_str_to_str(r#"E::"1" has s && E::"1".s == context.x"#),
             @r#"(E::"1" has s) && (E::"1".s == context.x)"#

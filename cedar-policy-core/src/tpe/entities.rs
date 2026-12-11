@@ -463,11 +463,8 @@ impl PartialEntity {
     }
 }
 
-/// Is the partial attribute state valid for the declared type
-///
-/// This is like normal value typechecking except for partially-known records. If an attribute is
-/// known to exist, then the schema must allow it to exist with some type. If the attribute is fully
-/// unknown, then it needs no validation.
+/// Typecheck the known parts of `state` against `expected_ty`. Whether the key may exist or be
+/// absent is the caller's check.
 pub(crate) fn typecheck_attr_state(
     state: &AttrState,
     expected_ty: &SchemaType,
