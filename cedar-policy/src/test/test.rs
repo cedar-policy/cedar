@@ -4826,7 +4826,113 @@ mod schema_based_parsing_tests {
         }
     }
 
+    /// Without `partial-eval`, an unknown in entity data or context must fail
+    /// schema validation. Otherwise a `forbid` that reads it is skipped during
+    /// authorization and a matching `permit` returns `Allow`.
+    #[cfg(not(feature = "partial-eval"))]
+    #[test]
+    fn unknown_entities_require_partial_eval() {
+        let schema = Schema::from_json_value(json!({
+            "": {
+                "entityTypes": {
+                    "Account": {
+                        "shape": {
+                            "type": "Record",
+                            "attributes": {
+                                "amount": { "type": "Long" },
+                                "scores": {
+                                    "type": "Set",
+                                    "element": { "type": "Long" }
+                                },
+                                "price": { "type": "Extension", "name": "decimal" }
+                            }
+                        },
+                        "tags": { "type": "Boolean" }
+                    }
+                },
+                "actions": {
+                    "Transfer": {
+                        "appliesTo": {
+                            "principalTypes": ["Account"],
+                            "resourceTypes": ["Account"],
+                            "context": {
+                                "type": "Record",
+                                "attributes": {
+                                    "mfa": { "type": "Boolean" },
+                                    "limit": { "type": "Extension", "name": "decimal" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        let unknown = || json!({ "__extn": { "fn": "unknown", "arg": "remote" } });
+        let decimal = |arg| json!({ "__extn": { "fn": "decimal", "arg": arg } });
+        let expected_msg = "but it does not: `";
+
+        // Entities: a typed attribute, a set element, an extension function
+        // argument, and a tag.
+        let entity = |attrs, tags| {
+            json!([{
+                "uid": { "type": "Account", "id": "victim" },
+                "attrs": attrs,
+                "parents": [],
+                "tags": tags
+            }])
+        };
+        let price = || decimal(json!("1.0"));
+        for entities in [
+            entity(
+                json!({ "amount": unknown(), "scores": [], "price": price() }),
+                json!({}),
+            ),
+            entity(
+                json!({ "amount": 101, "scores": [unknown()], "price": price() }),
+                json!({}),
+            ),
+            entity(
+                json!({ "amount": 101, "scores": [], "price": decimal(unknown()) }),
+                json!({}),
+            ),
+            entity(
+                json!({ "amount": 101, "scores": [], "price": price() }),
+                json!({ "blocked": unknown() }),
+            ),
+        ] {
+            assert_matches!(
+                Entities::from_json_value(entities, Some(&schema)),
+                Err(EntitiesError::InvalidEntity(error)) => {
+                    assert!(error.to_string().contains(expected_msg), "{error}");
+                }
+            );
+        }
+
+        // Context: request validation must reject an unknown, including one
+        // nested in an extension function argument.
+        let action = EntityUid::from_str(r#"Action::"Transfer""#).unwrap();
+        let account = EntityUid::from_str(r#"Account::"victim""#).unwrap();
+        for context in [
+            json!({ "mfa": unknown(), "limit": decimal(json!("1.0")) }),
+            json!({ "mfa": true, "limit": decimal(unknown()) }),
+        ] {
+            let context = Context::from_json_value(context, Some((&schema, &action))).unwrap();
+            assert_matches!(
+                Request::new(
+                    account.clone(),
+                    action.clone(),
+                    account.clone(),
+                    context,
+                    Some(&schema),
+                ),
+                Err(RequestValidationError::InvalidContext(_))
+            );
+        }
+    }
+
     /// Test that schema-based parsing accepts unknowns in any position where any type is expected
+    #[cfg(feature = "partial-eval")]
     #[test]
     fn issue_418() {
         let json = json!(
