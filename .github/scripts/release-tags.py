@@ -12,6 +12,9 @@ check-ci       Finds the merged PR that produced <sha> and checks that all check
                commit statuses on that PR's head commit succeeded (or were skipped or neutral).
                CI only runs on pull requests in this repo, so <sha> itself has no checks.
                Fails if a check is not green, unless --force is given, in which case it warns.
+               The checks ran on the PR head, not on the merged result, so a merge that is
+               textually clean but semantically wrong is not caught. This is fine: there is rarely
+               more than one PR opened on a release branch at once.
 check-tags     Fails if any <tag> exists on a commit other than <sha>.
 create-tags    Creates each missing <tag> on <sha> as a lightweight tag. A tag that already
                exists on <sha> is left alone. Fails if a tag exists on another commit.
