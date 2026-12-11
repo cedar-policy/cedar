@@ -29,11 +29,15 @@ use crate::{
             TypecheckError,
         },
         err::Duplicate,
+        json::err::JsonSerializationError,
         SchemaType,
     },
     evaluator::{evaluation_errors::UnlinkedSlotError, EvaluationError},
     transitive_closure::TcError,
-    validator::{IncompleteSchemaError, RequestValidationError, ValidationError},
+    validator::{
+        request_validation_errors::UndeclaredActionError, IncompleteSchemaError,
+        RequestValidationError, ValidationError,
+    },
 };
 
 /// Error thrown when encountered an action
@@ -59,6 +63,43 @@ pub enum JsonDeserializationError {
     #[error(transparent)]
     #[diagnostic(transparent)]
     RestrictedExprEvaluation(#[from] EvaluationError),
+    /// A `partial` marker whose `arg` is not a valid state
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    MalformedMarker(#[from] MalformedMarkerError),
+    /// A value could be either a `partial` marker or a concrete record
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    AmbiguousMarker(#[from] AmbiguousMarkerError),
+    /// The action is not declared in the schema, so its context has no type
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    ContextUndeclaredAction(#[from] UndeclaredActionError),
+    /// The stated context is not valid for the action
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    ContextNotValid(#[from] ContextNotValidError),
+}
+
+/// Error thrown when the stated context does not match the action's context type
+#[derive(Debug, Error, Diagnostic)]
+#[error("context is not valid")]
+#[non_exhaustive]
+pub struct ContextNotValidError {}
+
+/// Error thrown when a `partial` marker's `arg` is not a valid state
+#[derive(Debug, Error, Diagnostic)]
+#[error("the `arg` of a `partial` marker must be `\"present\"`, `\"absent\"`, or `\"unknown\"`")]
+#[non_exhaustive]
+pub struct MalformedMarkerError {}
+
+/// Error thrown when a value has the form of a `partial` marker at a position whose declared type
+/// is a record with an `__extn` attribute, where it could also be a concrete record
+#[derive(Debug, Error, Diagnostic)]
+#[error("the value of `{attr}` cannot be distinguished from a `partial` marker")]
+#[non_exhaustive]
+pub struct AmbiguousMarkerError {
+    pub(crate) attr: SmolStr,
 }
 
 /// Error thrown when validating a [`crate::tpe::entities::PartialEntity`]
@@ -289,6 +330,18 @@ pub enum EntitiesError {
     #[error(transparent)]
     #[diagnostic(transparent)]
     PartialValueToValue(#[from] PartialValueToValueError),
+    /// Error thrown when serializing a [`crate::tpe::entities::PartialEntities`] to JSON
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    Serialization(#[from] JsonSerializationError),
+    /// The action is not declared in the schema, so its context has no type
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    UndeclaredAction(#[from] UndeclaredActionError),
+    /// Error thrown when serializing a value that would be read back as a `partial` marker
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    AmbiguousMarker(#[from] AmbiguousMarkerError),
 }
 
 /// Error thrown when checking the consistency between [`crate::tpe::entities::PartialEntities`] and
