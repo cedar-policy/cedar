@@ -211,8 +211,8 @@ impl PartialRequest {
         Ok(req)
     }
 
-    /// Create a well-formed `PartialRequest` with a fully known `context`, reporting an invalid
-    /// context as the concrete request validator would
+    /// Create a well-formed `PartialRequest` with a concrete `context`, or an unknown one if
+    /// `None`, reporting an invalid context as the concrete request validator would
     pub fn new_with_concrete_context(
         principal: PartialEntityUID,
         action: EntityUID,
@@ -899,8 +899,8 @@ mod partial_context_euids {
     }
 
     /// A type error under a record that isn't fully concrete must be reported,
-    /// not panicked on: the error carries a `RestrictedExpr`, which a partial
-    /// value has no lossless rendering as.
+    /// not panicked on: the concrete error needs a `RestrictedExpr`, which a
+    /// partial value can't be losslessly rendered as.
     #[test]
     fn type_error_in_non_concrete_record_is_reported() {
         let err = |context| {

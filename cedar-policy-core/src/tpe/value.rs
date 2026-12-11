@@ -35,7 +35,8 @@ pub enum AttrState {
     Value(Value),
     /// The attribute exists and is a record, of which only part is known
     PartialRecord(PartialRecord),
-    /// The attribute exists but its value is unknown
+    /// The attribute exists (if and only if the parent record or entity exists), but its value is
+    /// unknown
     Present,
     /// The attribute is known not to exist
     Absent,
@@ -53,16 +54,13 @@ impl AttrState {
     }
 
     /// The partial information about an attribute implied by its declared type.
-    ///
-    /// Note that for an attribute of an entity, we need to know that the entity exists before we
-    /// can trust that `Present` means the attribute is there.
     pub(crate) fn from_declared(declared: Option<&AttributeType>) -> Self {
         match declared {
-            // Declared as required, so we can assume it exists
+            // Declared as required, so it exists (if the parent does)
             Some(at) if at.is_required => AttrState::Present,
-            // Declared as optional, so we can't assume anything
+            // Declared as optional, so it may or may not exist
             Some(_) => AttrState::Unknown,
-            // Not declared, so we can assume it doesn't exist
+            // Not declared, so validation guarantees that it doesn't exist
             None => AttrState::Absent,
         }
     }
@@ -106,8 +104,8 @@ impl AttrState {
 
     /// Reduce a resolved attribute state to a residual of type `ty`.
     ///
-    /// If we have a fully known value, return this as a concrete residual. Otherwise, use `self_`
-    /// to build a residual, assuming it is semantically equivalent.
+    /// A concrete residual if fully known at `ty`; an error residual if `Absent`; otherwise
+    /// `self_()`, which must be equivalent.
     pub(crate) fn to_residual(&self, ty: &Type, self_: impl FnOnce() -> Residual) -> Residual {
         match self {
             AttrState::Absent => Residual::Error(ty.clone()),
@@ -272,8 +270,8 @@ impl PartialRecord {
 
     /// Check whether this partial record is consistent with a concrete record.
     ///
-    /// This is checking consistency, not validity. To guarantee TPE soundness we must also check
-    /// that `other` is valid with respect to its expected type.
+    /// This is checking consistency, not validity. To guarantee TPE soundness the caller must also
+    /// check that `other` is valid with respect to its expected type.
     pub(crate) fn check_consistency(&self, other: &BTreeMap<SmolStr, Value>) -> bool {
         self.attrs()
             .all(|(k, attr)| attr.check_consistency(other.get(k)))

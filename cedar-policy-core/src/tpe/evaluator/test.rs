@@ -390,6 +390,8 @@ mod optional_attr_tests {
         assert_snapshot!(eval(nickname(Some(AttrState::Present)), cond), @"true");
         assert_snapshot!(eval(nickname(Some(AttrState::Absent)), cond), @"false");
         assert_snapshot!(eval(nickname(None), cond), @r#"User::"alice" has nickname"#);
+        assert_snapshot!(eval(nickname(None), "principal has other"), @r#"false"#);
+        assert_snapshot!(eval(nickname(None), "User::\"other\" has other"), @r#"false"#);
     }
 
     #[test]
