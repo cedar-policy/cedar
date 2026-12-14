@@ -2703,6 +2703,68 @@ when { principal in resource.admins };
         }
     }
 
+    // Regression test for #2743: residuals must re-parse for IPv4-mapped IPv6 addresses.
+    mod ipv4_mapped_ipv6 {
+        use std::str::FromStr;
+
+        use cedar_policy_core::authorizer::Decision;
+
+        use crate::{
+            Context, Entities, PartialEntities, PartialEntityUid, PartialRequest, PolicySet,
+            Request, Schema,
+        };
+
+        #[test]
+        fn reauthorize_matches_is_authorized() {
+            let schema = Schema::from_str(
+                "entity User { addr: ipaddr }; entity Host { addr: ipaddr };
+                 action view appliesTo { principal: User, resource: Host };",
+            )
+            .unwrap();
+            let policies = PolicySet::from_str(
+                "permit(principal, action, resource);
+                 forbid(principal, action, resource) when { resource.addr == principal.addr };",
+            )
+            .unwrap();
+            let entity_json = |ty: &str, id: &str| {
+                serde_json::json!({
+                    "uid": { "type": ty, "id": id },
+                    "attrs": { "addr": { "__extn": { "fn": "ip", "arg": "::ffff:ff00:1" } } },
+                    "parents": []
+                })
+            };
+            let alice = entity_json("User", "alice");
+            let entities = Entities::from_json_value(
+                serde_json::json!([alice.clone(), entity_json("Host", "h")]),
+                Some(&schema),
+            )
+            .unwrap();
+            let known =
+                PartialEntities::from_json_value(serde_json::json!([alice]), &schema).unwrap();
+            let request = Request::new(
+                r#"User::"alice""#.parse().unwrap(),
+                r#"Action::"view""#.parse().unwrap(),
+                r#"Host::"h""#.parse().unwrap(),
+                Context::empty(),
+                Some(&schema),
+            )
+            .unwrap();
+            let partial_request = PartialRequest::new(
+                PartialEntityUid::from_concrete(r#"User::"alice""#.parse().unwrap()),
+                r#"Action::"view""#.parse().unwrap(),
+                PartialEntityUid::new("Host".parse().unwrap(), None),
+                None,
+                &schema,
+            )
+            .unwrap();
+
+            let response = policies.tpe(&partial_request, &known, &schema).unwrap();
+            let res = response.reauthorize(&request, &entities).unwrap();
+            assert_eq!(res.decision(), Decision::Deny);
+            assert_eq!(res.diagnostics().errors().count(), 0);
+        }
+    }
+
     mod response_iterators {
         use std::str::FromStr;
 

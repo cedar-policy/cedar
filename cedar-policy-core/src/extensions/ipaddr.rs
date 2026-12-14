@@ -233,9 +233,19 @@ impl std::str::FromStr for IPAddr {
     }
 }
 
+/// The output parses back to the same address via `FromStr`. In particular,
+/// `ip()` rejects IPv4 embedded in IPv6 in mixed notation, which is how
+/// `std::net::Ipv6Addr` prints IPv4-mapped addresses (`::ffff:255.0.0.1`), so
+/// those are printed in hexadecimal (`::ffff:ff00:1`) instead.
 impl std::fmt::Display for IPAddr {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}/{}", self.addr, self.prefix)
+        match self.addr {
+            std::net::IpAddr::V6(a) if a.to_ipv4_mapped().is_some() => {
+                let [.., hi, lo] = a.segments();
+                write!(f, "::ffff:{hi:x}:{lo:x}/{}", self.prefix)
+            }
+            _ => write!(f, "{}/{}", self.addr, self.prefix),
+        }
     }
 }
 
@@ -1402,5 +1412,49 @@ mod tests {
     #[test]
     fn test_contains_two_multibyte() {
         assert!(!contains_at_least_two("\u{f1b}", '\u{f1b}'));
+    }
+
+    /// `Display` must produce a string that `FromStr` parses back to the same
+    /// address, including for IPv4-mapped IPv6 addresses (#2743).
+    #[test]
+    fn display_round_trips() {
+        for s in [
+            "::ffff:ff00:1",
+            "::ffff:ff00:1/96",
+            "::ffff:0:0/96",
+            "::ffff:7f00:1",
+            "::102:304",
+            "2001:db8::1",
+            "::1",
+            "255.0.0.1",
+            "192.168.0.0/16",
+        ] {
+            let addr = IPAddr::from_str(s).unwrap();
+            let shown = addr.to_string();
+            assert_eq!(IPAddr::from_str(&shown), Ok(addr), "{s} -> {shown}");
+        }
+    }
+
+    /// The canonical representation must parse back to the same address. In
+    /// particular, IPv4-mapped IPv6 addresses must not use mixed notation
+    /// (`::ffff:255.0.0.1`), which `ip()` rejects.
+    #[test]
+    fn canonical_repr_round_trips() {
+        for s in [
+            "::ffff:ff00:1",
+            "::ffff:ff00:1/96",
+            "::ffff:0:0/96",
+            "::ffff:7f00:1",
+            "::102:304",
+            "2001:db8::1",
+            "::1",
+            "255.0.0.1",
+            "192.168.0.0/16",
+        ] {
+            let addr = IPAddr::from_str(s).unwrap();
+            let (_, args) = addr.canonical_repr();
+            let repr = args[0].as_string().unwrap();
+            assert_eq!(IPAddr::from_str(repr), Ok(addr), "{s} -> {repr}");
+        }
     }
 }
