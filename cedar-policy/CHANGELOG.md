@@ -22,6 +22,7 @@ Cedar Language Version: TBD
 
 ### Changed
 
+- make validation reject unknown entities when partial-eval feature is disabled.
 - Validating a large policy set with many errors is faster, as hashing a source location no longer hashes the
   whole policy text (#2598).
 - The `datetime` extension no longer depends on the unmaintained `chrono` crate. The parts of `chrono` 0.4.45
