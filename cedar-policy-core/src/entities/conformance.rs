@@ -371,7 +371,7 @@ pub fn typecheck_restricted_expr_against_schematype(
         .into())
     };
 
-    // Without the `partial-eval` feature, it is not a valid value of any type. 
+    // Without the `partial-eval` feature, it is not a valid value of any type.
     // The actual type is reported as `None`.
     #[cfg(not(feature = "partial-eval"))]
     let contains_unknown_err =
