@@ -26,20 +26,20 @@ Cedar Language Version: 4.7
 
 ### Changed
 
-- make validation reject unknown entities when partial-eval feature is disabled.
+- make validation reject unknown entities when partial-eval feature is disabled (#2771).
 - Validating a large policy set with many errors is faster, as hashing a source location no longer hashes the
   whole policy text (#2598).
 - The `datetime` extension no longer depends on the unmaintained `chrono` crate. The parts of `chrono` 0.4.45
-  that Cedar uses are now vendored in `cedar-policy-core`. Datetime behavior is unchanged.
+  that Cedar uses are now vendored in `cedar-policy-core`. Datetime behavior is unchanged (#2714).
 - `Schema::schema_link` now permits enumerated entity types in multiple partial schemas when their possible values
-  agree, independent of declaration order.
+  agree, independent of declaration order (#2713).
 - External entity types in partial schemas can now have enumerated entity types as direct or transitive ancestors.
-  An external declaration still cannot be resolved by linking it to an enum definition.
+  An external declaration still cannot be resolved by linking it to an enum definition (#2713).
 - Parse errors suggest `&&` and `||` for mistaken logical operators `and`, `or`, `&`, and `|` (#944).
 - `Debug` for `PolicySet` now prints each policy and template as Cedar text keyed by id, and the template of each
   template-linked policy, instead of the internal representation with its source locations (#1254).
 - `Debug` for `Schema` and for errors from parsing entities and contexts against a schema prints types in the same
-  syntax as `Display` instead of their internal representation.
+  syntax as `Display` instead of their internal representation (#2739).
 
 ### Fixed
 
@@ -54,14 +54,14 @@ Cedar Language Version: 4.7
   determines the help message and source location (#833).
 - Validation, parsing entities and contexts against a schema, and `Display` and `Debug` of schema types no
   longer take time or space exponential in the size of a schema whose common types refer to each other, as in
-  `type T1 = { a: T0, b: T0 }; type T2 = { a: T1, b: T1 }; ...`. Types print at most 1000 constructors.
+  `type T1 = { a: T0, b: T0 }; type T2 = { a: T1, b: T1 }; ...`. Types print at most 1000 constructors (#2739).
 - In the experimental protobufs feature, schema validation (`try_validate`, used when decoding
   protobuf schemas) now rejects a reference to the empty-namespace `Action` type from inside a
   namespace `NS` that also defines actions. Cedar schema text and JSON
   resolve such a reference to `NS::Action`, so the schema changed meaning when printed and parsed again (#2745).
   `Schema::schema_link` also refuses a link that would produce such a schema.
 - The error for a `datetime` string with an out-of-range UTC offset shows the offset as written, such as `-0960`.
-  It used to drop the sign and leading zeros and print `960`.
+  It used to drop the sign and leading zeros and print `960` (#2758).
 
 ## [4.15.0] - 2026-11-16
 
