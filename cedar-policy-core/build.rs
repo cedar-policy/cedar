@@ -27,4 +27,9 @@ fn generate_parsers() {
     lalrpop::Configuration::new()
         .process_dir("src/")
         .expect("failed to run lalrpop");
+
+    #[cfg(feature = "cedar-entity-syntax")]
+    lalrpop::Configuration::new()
+        .process_dir("src/entities/syntax/")
+        .expect("failed to run lalrpop");
 }

@@ -60,6 +60,7 @@ experimental = [
     "extended-schema",
     "deprecated-schema-compat",
     "tpe",
+    "cedar-entity-syntax",
 ]
 entity-manifest = ["cedar-policy-core/entity-manifest"]
 partial-eval = ["cedar-policy-core/partial-eval"]
@@ -77,6 +78,7 @@ extended-schema = ["cedar-policy-core/extended-schema"]
 # release.
 deprecated-schema-compat = []
 tpe = ["cedar-policy-core/tpe"]
+cedar-entity-syntax = ["cedar-policy-core/cedar-entity-syntax"]
 
 [dev-dependencies]
 miette = { version = "7.6.0", features = ["fancy"] }

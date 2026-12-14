@@ -5,6 +5,11 @@ Changes to the Cedar language, which are likely to affect users of the CLI, are 
 
 ## Unreleased
 
+### Added
+
+- For the experimental `cedar-entity-syntax` feature, added `--entities-format cedar` option to load
+  entity data in the human-readable Cedar syntax instead of JSON (#2478).
+
 ### Fixed
 
 - `run-tests` now loads entity files referenced by test cases when `--tests` is a bare file name such as `tests.json`, instead of failing with "failed to canonicalize test file directory" (#2697).

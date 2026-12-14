@@ -56,12 +56,14 @@ test-util = []
 partial-validate = []
 partial-eval = []
 entity-manifest = []
+cedar-entity-syntax = []
 wasm = ["serde-wasm-bindgen", "tsify", "wasm-bindgen"]
 experimental = [
     "tpe",
     "entity-manifest",
     "partial-validate",
     "partial-eval",
+    "cedar-entity-syntax",
 ]
 tpe = []
 
