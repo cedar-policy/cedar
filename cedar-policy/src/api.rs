@@ -3361,11 +3361,9 @@ impl PolicySet {
             });
         };
 
-        let linked_ast = self.ast.link(
-            template_id.into(),
-            new_id.clone().into(),
-            unwrapped_vals.clone(),
-        )?;
+        let linked_ast =
+            self.ast
+                .link(template_id.into(), new_id.clone().into(), unwrapped_vals)?;
 
         #[expect(
             clippy::expect_used,
@@ -3376,7 +3374,7 @@ impl PolicySet {
             .clone()
             .link(
                 new_id.clone().into(),
-                unwrapped_vals.iter().map(|(k, v)| (*k, v)),
+                linked_ast.env().iter().map(|(k, v)| (*k, v)),
             )
             // The only error case for `lossless.link()` is a template with
             // slots which are not filled by the provided values. `ast.link()`
@@ -4338,10 +4336,7 @@ impl Policy {
         let static_ast =
             parser::parse_policy_with_depth_limit(id.map(Into::into), policy_src, depth_limit)?;
         let (_, ast) = ast::Template::link_static_policy(static_ast);
-        let lossless = LosslessPolicy::Text {
-            text: LosslessText::standalone(ast.loc(), policy_src),
-            slots: HashMap::new(),
-        };
+        let lossless = LosslessPolicy::Text(LosslessText::standalone(ast.loc(), policy_src));
         Ok(Self { ast, lossless })
     }
 
@@ -4556,13 +4551,11 @@ impl Policy {
             LosslessPolicy::Empty | LosslessPolicy::Est(_) | LosslessPolicy::Pst(_) => {
                 has_cedar_syntax(self.ast.template()).then(|| self.ast.to_string())
             }
-            LosslessPolicy::Text { text, slots } => {
-                if slots.is_empty() {
-                    Some(text.get(self.ast.loc()).to_owned())
-                } else {
-                    None
-                }
-            }
+            LosslessPolicy::Text(text) => self
+                .ast
+                .env()
+                .is_empty()
+                .then(|| text.get(self.ast.loc()).to_owned()),
         }
     }
 
@@ -4748,10 +4741,7 @@ impl LosslessTemplate {
                     .map_err(est::LinkingError::from)?;
                 Ok(LosslessPolicy::Pst(pst::Policy::Linked(pst_policy)))
             }
-            Self::Text(text) => {
-                let slots = vals.into_iter().map(|(k, v)| (k, v.clone())).collect();
-                Ok(LosslessPolicy::Text { text, slots })
-            }
+            Self::Text(text) => Ok(LosslessPolicy::Text(text)),
         }
     }
 
@@ -4819,22 +4809,13 @@ pub(crate) enum LosslessPolicy {
     /// PST representation
     Pst(pst::Policy),
     /// Text representation
-    Text {
-        /// actual policy text
-        text: LosslessText,
-        /// For linked policies, map of slot to UID. Static policies have an
-        /// empty map here.
-        slots: HashMap<ast::SlotId, ast::EntityUID>,
-    },
+    Text(LosslessText),
 }
 
 impl LosslessPolicy {
     /// Create a new `LosslessPolicy` from a policy's source span.
     fn from_span(loc: Option<&Loc>) -> Self {
-        LosslessText::from_span(loc).map_or(Self::Empty, |text| Self::Text {
-            text,
-            slots: HashMap::new(),
-        })
+        LosslessText::from_span(loc).map_or(Self::Empty, Self::Text)
     }
 
     /// Clone this `LosslessPolicy` with a new policy ID.
@@ -4862,7 +4843,8 @@ impl LosslessPolicy {
                     }
                 }
             }
-            Self::Text { text, slots } => {
+            Self::Text(text) => {
+                let slots = ast.env();
                 let est = parser::parse_policy_or_template_to_est(text.get(ast.loc()))
                     .map_err(ParseErrors::from)?;
                 if slots.is_empty() {
@@ -4884,7 +4866,8 @@ impl LosslessPolicy {
                 Ok(pst::Policy::Static(pst::StaticPolicy::try_from(template)?))
             }
             Self::Pst(pst) => Ok(pst.clone()),
-            Self::Text { text, slots } => {
+            Self::Text(text) => {
+                let slots = ast.env();
                 let template: pst::Template =
                     parser::parse_policy_or_template_to_est(text.get(ast.loc()))?.try_into()?;
                 if slots.is_empty() {
@@ -4910,20 +4893,7 @@ impl LosslessPolicy {
                 Ok(pst::Policy::Static(pst::StaticPolicy::try_from(template)?))
             }
             Self::Pst(pst) => Ok(pst),
-            Self::Text { text, slots } => {
-                let template: pst::Template =
-                    parser::parse_policy_or_template_to_est(text.get(ast.loc()))?.try_into()?;
-                if slots.is_empty() {
-                    Ok(pst::Policy::Static(pst::StaticPolicy::try_from(template)?))
-                } else {
-                    let pst_vals: HashMap<pst::SlotId, pst::EntityUID> = slots
-                        .into_iter()
-                        .map(|(k, v)| (pst::SlotId::from(k), v.into()))
-                        .collect();
-                    let static_policy = template.link(&pst_vals)?;
-                    Ok(pst::Policy::Static(static_policy))
-                }
-            }
+            Self::Text(_) => self.pst(&ast),
         }
     }
 
@@ -4935,8 +4905,8 @@ impl LosslessPolicy {
             },
             Self::Pst(pst) => write!(f, "{pst}"), // Does PST -> EST
             Self::Est(est) => write!(f, "{est}"),
-            Self::Text { text, slots } => {
-                if slots.is_empty() {
+            Self::Text(text) => {
+                if ast.env().is_empty() {
                     write!(f, "{}", text.get(ast.loc()))
                 } else {
                     match self.est(ast) {
@@ -6652,7 +6622,7 @@ mod test_lossless {
         let src = "// leading (café)\n permit(principal, action, resource); // trailing\n";
         let policy = Policy::parse(None, src).unwrap();
         let cloned = policy.clone();
-        assert_matches!(&cloned.lossless, LosslessPolicy::Text { text, .. }
+        assert_matches!(&cloned.lossless, LosslessPolicy::Text(text)
             if text.get(cloned.ast.loc()).as_ptr() == policy.ast.loc().unwrap().src.as_ptr());
         assert_eq!(cloned.to_cedar().as_deref(), Some(src));
         assert_eq!(cloned.new_id(PolicyId::new("copy")).to_string(), src);
@@ -6689,13 +6659,7 @@ mod test_lossless {
             .next()
             .unwrap()
             .new_id(PolicyId::new("t"));
-        assert_matches!(
-            &policy.lossless,
-            LosslessPolicy::Text {
-                text: LosslessText::Span,
-                ..
-            }
-        );
+        assert_matches!(&policy.lossless, LosslessPolicy::Text(LosslessText::Span));
         assert_matches!(
             &template.lossless,
             LosslessTemplate::Text(LosslessText::Span)
@@ -6805,6 +6769,37 @@ mod test_lossless {
         let linked = set.policy(&link).unwrap();
         assert_eq!(linked.template_id(), Some(tid));
         assert_eq!(linked.ast.loc().unwrap().snippet(), Some(t));
+    }
+
+    #[test]
+    fn cloned_text_link_uses_ast_bindings() {
+        let mut set: PolicySet = "permit(principal == ?principal, action, resource);"
+            .parse()
+            .unwrap();
+        let id = PolicyId::new("link");
+        set.link(
+            PolicyId::new("policy0"),
+            id.clone(),
+            [(SlotId::principal(), r#"User::"alice""#.parse().unwrap())].into(),
+        )
+        .unwrap();
+        let linked = set.policy(&id).unwrap().clone();
+        drop(set);
+        let expected = Policy::parse(
+            Some(id),
+            r#"permit(principal == User::"alice", action, resource);"#,
+        )
+        .unwrap();
+        assert_eq!(linked.to_cedar(), None);
+        // Linked policies serialize entity literals with an explicit __entity escape.
+        let round_trip =
+            Policy::from_json(Some(linked.id().clone()), linked.to_json().unwrap()).unwrap();
+        assert_eq!(round_trip, expected);
+        assert_eq!(linked.to_pst().unwrap(), expected.to_pst().unwrap());
+        assert_eq!(
+            linked.try_into_pst().unwrap(),
+            expected.try_into_pst().unwrap()
+        );
     }
 
     #[test]
