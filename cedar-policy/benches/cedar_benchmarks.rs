@@ -16,14 +16,14 @@
 #![allow(clippy::unwrap_used, reason = "benchmarking")]
 #![allow(clippy::expect_used, reason = "benchmarking")]
 
-use std::{hint::black_box, str::FromStr};
+use std::{collections::HashMap, hint::black_box, str::FromStr};
 
 use cedar_policy::{
     Authorizer, Context, Entities, EntityId, EntityTypeName, EntityUid, Policy, PolicyId,
-    PolicySet, Request, RestrictedExpression, Template,
+    PolicySet, Request, RestrictedExpression, SlotId, Template,
 };
 
-use criterion::{criterion_group, criterion_main, Criterion};
+use criterion::{criterion_group, criterion_main, BatchSize, Criterion};
 
 pub fn criterion_benchmark(c: &mut Criterion) {
     let auth = Authorizer::new();
@@ -153,19 +153,20 @@ pub fn criterion_benchmark(c: &mut Criterion) {
     });
 }
 
+fn policy_source(principal: &str, bytes: usize) -> String {
+    // Keep the padding inside the statement so PolicySet retains it too.
+    let prefix = format!("permit({principal}, //");
+    let suffix = "\naction, resource);";
+    let padding = "x".repeat(bytes - prefix.len() - suffix.len());
+    format!("{prefix}{padding}{suffix}")
+}
+
 fn cached_policies(c: &mut Criterion) {
     const POLICY_COUNT: usize = 50;
     let mut group = c.benchmark_group("cached_policies");
     for bytes in [100, 2000, 65536] {
-        let source = |principal: &str| {
-            // Keep the padding inside the statement so PolicySet retains it too.
-            let prefix = format!("permit({principal}, //");
-            let suffix = "\naction, resource);";
-            let padding = "x".repeat(bytes - prefix.len() - suffix.len());
-            format!("{prefix}{padding}{suffix}")
-        };
-        let text = source("principal");
-        let template_text = source("principal == ?principal");
+        let text = policy_source("principal", bytes);
+        let template_text = policy_source("principal == ?principal", bytes);
         let set_source = std::iter::repeat_n(text.as_str(), POLICY_COUNT)
             .collect::<Vec<_>>()
             .join("\n");
@@ -197,5 +198,67 @@ fn cached_policies(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, criterion_benchmark, cached_policies);
+fn linked_policies(c: &mut Criterion) {
+    let mut group = c.benchmark_group("linked_policies");
+    let template_id = PolicyId::new("policy0");
+    let link_id = PolicyId::new("link");
+    let bindings = HashMap::from([(
+        SlotId::principal(),
+        r#"User::"alice""#.parse::<EntityUid>().unwrap(),
+    )]);
+    for bytes in [100, 2000, 65536] {
+        let source = policy_source("principal == ?principal", bytes);
+        let set: PolicySet = source.parse().unwrap();
+        let mut linked = set.clone();
+        linked
+            .link(template_id.clone(), link_id.clone(), bindings.clone())
+            .unwrap();
+        let policy = linked.policy(&link_id).unwrap();
+        group.bench_function(format!("linked_policy_clone/{bytes}"), |b| {
+            b.iter(|| black_box(policy).clone())
+        });
+
+        let mut merged_text = set.clone();
+        merged_text.merge(&source.parse().unwrap(), false).unwrap();
+        let json = set.template(&template_id).unwrap().to_json().unwrap();
+        let mut other = PolicySet::new();
+        other
+            .add_template(Template::from_json(Some(template_id.clone()), json).unwrap())
+            .unwrap();
+        let mut merged_json = set.clone();
+        merged_json.merge(&other, false).unwrap();
+        for (name, input) in [
+            ("template_link", set),
+            ("link_after_text_merge", merged_text),
+            ("link_after_json_merge", merged_json),
+        ] {
+            group.bench_function(format!("{name}/{bytes}"), |b| {
+                // Prepare a fresh set and bindings and drop the result outside the timed loop.
+                b.iter_batched(
+                    || {
+                        (
+                            input.clone(),
+                            template_id.clone(),
+                            link_id.clone(),
+                            bindings.clone(),
+                        )
+                    },
+                    |(mut set, template, link, values)| {
+                        set.link(template, link, values).unwrap();
+                        set
+                    },
+                    BatchSize::LargeInput,
+                )
+            });
+        }
+    }
+    group.finish();
+}
+
+criterion_group!(
+    benches,
+    criterion_benchmark,
+    cached_policies,
+    linked_policies
+);
 criterion_main!(benches);
