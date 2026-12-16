@@ -61,12 +61,9 @@ experimental = [
     "deprecated-schema-compat",
     "tpe",
 ]
-entity-manifest = ["cedar-policy-core/entity-manifest"]
-partial-eval = ["cedar-policy-core/partial-eval"]
-permissive-validate = []
-partial-validate = ["cedar-policy-core/partial-validate"]
 protobufs = ["dep:nonempty", "dep:prost", "dep:prost-build"]
 wasm = ["tsify", "wasm-bindgen"]
+tpe = ["cedar-policy-core/tpe"]
 tolerant-ast = [
     "cedar-policy-core/tolerant-ast",
     "cedar-policy-formatter/tolerant-ast",
@@ -76,7 +73,11 @@ extended-schema = ["cedar-policy-core/extended-schema"]
 # parsing behavior. API is stable, but hopefully will be removed in a future
 # release.
 deprecated-schema-compat = []
-tpe = ["cedar-policy-core/tpe"]
+# The 4 features below are being deprecated.
+entity-manifest = ["cedar-policy-core/entity-manifest"]
+partial-eval = ["cedar-policy-core/partial-eval"]
+permissive-validate = []
+partial-validate = ["cedar-policy-core/partial-validate"]
 
 [dev-dependencies]
 miette = { version = "7.6.0", features = ["fancy"] }

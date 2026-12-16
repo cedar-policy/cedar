@@ -18,6 +18,9 @@ Cedar Language Version: TBD
 
 Cedar Language Version: 4.7
 
+Note: we plan to deprecate the `partial-eval`, `permissive-validate`, `partial-validate` and `entity-manifest` features
+in the following versions of Cedar.
+
 ### Added
 
 - Implemented [RFC 71 (trailing commas)](https://github.com/cedar-policy/rfcs/blob/main/text/0071-trailing-commas.md)
