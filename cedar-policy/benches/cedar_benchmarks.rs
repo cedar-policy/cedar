@@ -19,8 +19,8 @@
 use std::{hint::black_box, str::FromStr};
 
 use cedar_policy::{
-    Authorizer, Context, Entities, EntityId, EntityTypeName, EntityUid, Policy, PolicySet, Request,
-    RestrictedExpression,
+    Authorizer, Context, Entities, EntityId, EntityTypeName, EntityUid, Policy, PolicyId,
+    PolicySet, Request, RestrictedExpression, Template,
 };
 
 use criterion::{criterion_group, criterion_main, Criterion};
@@ -153,5 +153,49 @@ pub fn criterion_benchmark(c: &mut Criterion) {
     });
 }
 
-criterion_group!(benches, criterion_benchmark);
+fn cached_policies(c: &mut Criterion) {
+    const POLICY_COUNT: usize = 50;
+    let mut group = c.benchmark_group("cached_policies");
+    for bytes in [100, 2000, 65536] {
+        let source = |principal: &str| {
+            // Keep the padding inside the statement so PolicySet retains it too.
+            let prefix = format!("permit({principal}, //");
+            let suffix = "\naction, resource);";
+            let padding = "x".repeat(bytes - prefix.len() - suffix.len());
+            format!("{prefix}{padding}{suffix}")
+        };
+        let text = source("principal");
+        let template_text = source("principal == ?principal");
+        let set_source = std::iter::repeat_n(text.as_str(), POLICY_COUNT)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let policies: Vec<_> = (0..POLICY_COUNT)
+            .map(|i| Policy::parse(Some(PolicyId::new(format!("p{i}"))), &text).unwrap())
+            .collect();
+        let policy = policies.first().unwrap();
+        let template = Template::parse(None, &template_text).unwrap();
+
+        group.bench_function(format!("policy_clone/{bytes}"), |b| {
+            b.iter(|| black_box(policy).clone())
+        });
+        group.bench_function(format!("template_clone/{bytes}"), |b| {
+            b.iter(|| black_box(&template).clone())
+        });
+        group.bench_function(format!("policy_parse/{bytes}"), |b| {
+            b.iter(|| Policy::parse(None, black_box(text.as_str())).unwrap())
+        });
+        group.bench_function(format!("template_parse/{bytes}"), |b| {
+            b.iter(|| Template::parse(None, black_box(template_text.as_str())).unwrap())
+        });
+        group.bench_function(format!("policy_set_parse/{bytes}"), |b| {
+            b.iter(|| black_box(set_source.as_str()).parse::<PolicySet>().unwrap())
+        });
+        group.bench_function(format!("from_policies/{bytes}"), |b| {
+            b.iter(|| PolicySet::from_policies(black_box(&policies).iter().cloned()).unwrap())
+        });
+    }
+    group.finish();
+}
+
+criterion_group!(benches, criterion_benchmark, cached_policies);
 criterion_main!(benches);
