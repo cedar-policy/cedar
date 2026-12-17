@@ -47,10 +47,12 @@ impl ContextSchema for NullContextSchema {
 pub struct ContextJsonParser<'e, 's, S = NullContextSchema> {
     /// If a `schema` is present, this will inform the parsing: for instance, it
     /// will allow `__entity` and `__extn` escapes to be implicit.
-    /// It will also ensure that the produced `Context` fully conforms to the
-    /// `schema` -- for instance, it will error if attributes have the wrong
-    /// types (e.g., string instead of integer), or if required attributes are
-    /// missing or superfluous attributes are provided.
+    /// It will also error if required attributes are missing or if undeclared
+    /// attributes are provided (unless the schema allows additional attributes
+    /// in the context). It does not ensure that the produced `Context`
+    /// fully conforms to the `schema`: for instance, it accepts a string where
+    /// the schema expects an integer. Request validation checks the `Context`
+    /// against the schema.
     schema: Option<&'s S>,
 
     /// Extensions which are active for the JSON parsing.
@@ -62,10 +64,12 @@ impl<'e, 's, S> ContextJsonParser<'e, 's, S> {
     ///
     /// If a `schema` is present, this will inform the parsing: for instance, it
     /// will allow `__entity` and `__extn` escapes to be implicit.
-    /// It will also ensure that the produced `Context` fully conforms to the
-    /// `schema` -- for instance, it will error if attributes have the wrong
-    /// types (e.g., string instead of integer), or if required attributes are
-    /// missing or superfluous attributes are provided.
+    /// It will also error if required attributes are missing or if undeclared
+    /// attributes are provided (unless the schema allows additional attributes
+    /// in the context). It does not ensure that the produced `Context`
+    /// fully conforms to the `schema`: for instance, it accepts a string where
+    /// the schema expects an integer. Request validation checks the `Context`
+    /// against the schema.
     pub fn new(schema: Option<&'s S>, extensions: &'e Extensions<'e>) -> Self {
         Self { schema, extensions }
     }

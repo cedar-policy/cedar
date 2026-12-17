@@ -5602,7 +5602,12 @@ impl Context {
     ///
     /// If a `schema` is provided, this will inform the parsing: for instance, it
     /// will allow `__entity` and `__extn` escapes to be implicit, and it will error
-    /// if attributes have the wrong types (e.g., string instead of integer).
+    /// if required attributes are missing or if undeclared attributes are provided
+    /// (unless the schema allows additional attributes in the context).
+    /// It does not fully check the types of attribute values: for instance, it
+    /// accepts a string where the schema expects an integer. To check that the
+    /// `Context` conforms to the schema, pass the schema to [`Request::new`],
+    /// which performs request validation, or call [`Context::validate`].
     /// Since different Actions have different schemas for `Context`, you also
     /// must specify the `Action` for schema-based parsing.
     /// ```
@@ -5646,7 +5651,12 @@ impl Context {
     ///
     /// If a `schema` is provided, this will inform the parsing: for instance, it
     /// will allow `__entity` and `__extn` escapes to be implicit, and it will error
-    /// if attributes have the wrong types (e.g., string instead of integer).
+    /// if required attributes are missing or if undeclared attributes are provided
+    /// (unless the schema allows additional attributes in the context).
+    /// It does not fully check the types of attribute values: for instance, it
+    /// accepts a string where the schema expects an integer. To check that the
+    /// `Context` conforms to the schema, pass the schema to [`Request::new`],
+    /// which performs request validation, or call [`Context::validate`].
     /// Since different Actions have different schemas for `Context`, you also
     /// must specify the `Action` for schema-based parsing.
     /// ```
@@ -5710,7 +5720,12 @@ impl Context {
     ///
     /// If a `schema` is provided, this will inform the parsing: for instance, it
     /// will allow `__entity` and `__extn` escapes to be implicit, and it will error
-    /// if attributes have the wrong types (e.g., string instead of integer).
+    /// if required attributes are missing or if undeclared attributes are provided
+    /// (unless the schema allows additional attributes in the context).
+    /// It does not fully check the types of attribute values: for instance, it
+    /// accepts a string where the schema expects an integer. To check that the
+    /// `Context` conforms to the schema, pass the schema to [`Request::new`],
+    /// which performs request validation, or call [`Context::validate`].
     /// Since different Actions have different schemas for `Context`, you also
     /// must specify the `Action` for schema-based parsing.
     /// ```no_run
