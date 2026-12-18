@@ -18,8 +18,8 @@ Cedar Language Version: TBD
 
 Cedar Language Version: 4.7
 
-Note: we plan to deprecate the `partial-eval`, `permissive-validate`, `partial-validate` and `entity-manifest` features
-in the following versions of Cedar.
+Note: we are deprecating the `partial-eval`, `permissive-validate`, `partial-validate` and `entity-manifest` features
+and will be removing them in future versions of Cedar.
 
 ### Added
 
