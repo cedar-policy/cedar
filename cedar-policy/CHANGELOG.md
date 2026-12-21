@@ -14,6 +14,12 @@ Starting with version 3.2.4, changes marked with a star (*) are _language breaki
 
 Cedar Language Version: TBD
 
+### Fixed
+
+- The JSON schema format now accepts `{"type": "EntityOrCommon"}` with no `name` as a reference to a common
+  type named `EntityOrCommon`. Converting a Cedar schema with `context: EntityOrCommon` to JSON can
+  now be parsed back.
+
 ## [4.16.0] - 2026-12-16
 
 Cedar Language Version: 4.7
