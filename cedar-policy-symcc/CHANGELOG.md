@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Model decoding of indexed bitvector literals `(_ bvN W)` now matches the Lean model: values of 2^128 and
+  above are accepted when they fit in `W` bits, `N` may use single `_` digit separators, and a leading `+` is
+  rejected.
+
 ## [0.10.0] - 2026-12-16
 
 ### Changed
