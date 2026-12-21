@@ -284,7 +284,7 @@ action Delete appliesTo {
         PartialEntities::from_entities(
             [PartialEntity::new(
                 r#"User::"Alice""#.parse().unwrap(),
-                PartialRecord::unknown(),
+                PartialRecord::closed([]),
                 Some(HashSet::new()),
                 PartialRecord::unknown(),
                 &schema,
@@ -371,7 +371,7 @@ action Delete appliesTo {
                 ty: "Document".parse().unwrap(),
                 eid: None,
             },
-            PartialRecord::unknown(),
+            PartialRecord::closed([]),
             &schema,
         )
         .unwrap();
@@ -509,7 +509,7 @@ when { principal in resource.editors };
                 ty: "List".parse().unwrap(),
                 eid: None,
             },
-            PartialRecord::unknown(),
+            PartialRecord::closed([]),
             &schema(),
         )
         .unwrap()
