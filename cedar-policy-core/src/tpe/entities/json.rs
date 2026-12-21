@@ -47,20 +47,7 @@ use serde_with::serde_as;
 use smol_str::SmolStr;
 use std::collections::{BTreeMap, HashSet};
 
-// `#[serde_as]` must precede the derive otherwise `MapPreventDuplicates` silently does nothing.
-#[serde_as]
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(transparent)]
-struct DeduplicatedMap {
-    #[serde_as(as = "serde_with::MapPreventDuplicates<_,_>")]
-    pub map: BTreeMap<SmolStr, JsonValueWithNoDuplicateKeys>,
-}
-
-impl DeduplicatedMap {
-    fn is_empty(&self) -> bool {
-        self.map.is_empty()
-    }
-}
+type JsonMap = BTreeMap<SmolStr, JsonValueWithNoDuplicateKeys>;
 
 /// A single partial entity
 ///
@@ -72,29 +59,24 @@ pub struct EntityJson {
     uid: EntityUidJson,
     /// Attribute values: concrete JSON values or `partial` markers. Duplicate keys are rejected at
     /// every level. A missing or `null` `attrs` is the same as `{}`.
-    #[serde_as(as = "serde_with::DefaultOnNull")]
-    #[serde(default, skip_serializing_if = "DeduplicatedMap::is_empty")]
-    attrs: DeduplicatedMap,
+    #[serde_as(as = "serde_with::DefaultOnNull<serde_with::MapPreventDuplicates<_, _>>")]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    attrs: JsonMap,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     /// Parents of the entity, specified in any form accepted by `EntityUidJson`
     parents: Option<Vec<EntityUidJson>>,
     /// Tag values, as for `attrs`. A missing or `null` `tags` is the same as `{}`: every tag is
     /// unknown.
-    #[serde_as(as = "serde_with::DefaultOnNull")]
-    #[serde(default, skip_serializing_if = "DeduplicatedMap::is_empty")]
-    tags: DeduplicatedMap,
+    #[serde_as(as = "serde_with::DefaultOnNull<serde_with::MapPreventDuplicates<_, _>>")]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    tags: JsonMap,
 }
 
-fn partial_record_to_json(
-    rec: &PartialRecord,
-    at: Position<'_>,
-) -> Result<DeduplicatedMap, EntitiesError> {
-    Ok(DeduplicatedMap {
-        map: partial_record_to_json_inner(rec, at)?
-            .into_iter()
-            .map(|(k, v)| (SmolStr::from(k), v.into()))
-            .collect(),
-    })
+fn partial_record_to_json(rec: &PartialRecord, at: Position<'_>) -> Result<JsonMap, EntitiesError> {
+    Ok(partial_record_to_json_inner(rec, at)?
+        .into_iter()
+        .map(|(k, v)| (SmolStr::from(k), v.into()))
+        .collect())
 }
 
 fn partial_record_to_json_inner(
@@ -389,11 +371,11 @@ fn parse_marker(value: &serde_json::Value) -> Option<Result<AttrState, Malformed
 }
 
 fn parse_partial_record(
-    values: DeduplicatedMap,
+    values: JsonMap,
     at: Position<'_>,
 ) -> Result<PartialRecord, JsonDeserializationError> {
     parse_partial_record_inner(
-        values.map.into_iter().map(|(k, v)| (k, v.into())),
+        values.into_iter().map(|(k, v)| (k, v.into())),
         at,
         &RestrictedEvaluator::new(Extensions::all_available()),
         &ValueParser::new(Extensions::all_available()),
@@ -565,6 +547,16 @@ mod partial_json_tests {
             TCComputation::ComputeNow,
         )
         .from_json_value(json)
+    }
+
+    /// Duplicate attribute or tag keys are rejected, and `null` is the same as `{}`.
+    #[rstest]
+    #[case::attrs(r#""attrs": {"name": "a", "name": "b"}"#, false)]
+    #[case::tags(r#""tags": {"t": 1, "t": 2}"#, false)]
+    #[case::null(r#""attrs": null, "tags": null"#, true)]
+    fn attr_and_tag_maps(#[case] fields: &str, #[case] ok: bool) {
+        let json = format!(r#"[{{"uid": {{"type": "U", "id": "alice"}}, {fields}}}]"#);
+        assert_eq!(PartialEntities::from_json_str(&json, &schema()).is_ok(), ok);
     }
 
     /// See [`PARTIAL_MARKER_FN`].
