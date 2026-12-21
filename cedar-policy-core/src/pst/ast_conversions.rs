@@ -370,6 +370,13 @@ impl Expr {
                             vec![inner],
                         )
                         .unwrap_infallible(),
+                    #[cfg(feature = "uint256")]
+                    UnaryOp::Uint256 => builder
+                        .call_extension_fn(
+                            extensions::uint256::constants::UINT256_FROM_STR_NAME.clone(),
+                            vec![inner],
+                        )
+                        .unwrap_infallible(),
                 }
             }
             Expr::BinaryOp { op, left, right } => {

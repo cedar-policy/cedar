@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The experimental `uint256` feature supports the `uint256` extension type of
+  [RFC 117](https://github.com/cedar-policy/rfcs/pull/117), encoded as an
+  SMT-LIB datatype over `(_ BitVec 256)` and compared with `bvult` and `bvule`. The Lean model does not
+  cover this feature yet.
+
 ### Fixed
 
 - Bitvector literals (`#b`/`#x`) wider than 128 bits in solver models are now decoded exactly instead of being rejected or decoded to a wrong value.

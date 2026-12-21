@@ -744,6 +744,24 @@ pub fn ext_duration_of_bitvec(t: Term) -> Term {
     }
 }
 
+/// The 256-bit unsigned value of a `uint256` term. A literal folds to a
+/// bitvector literal, so comparisons between literals fold too.
+#[cfg(feature = "uint256")]
+pub fn ext_uint256_val(t: Term) -> Term {
+    match t {
+        Term::Prim(TermPrim::Ext(Ext::Uint256 { u })) => {
+            Term::Prim(TermPrim::Bitvec(u.to_bitvec()))
+        }
+        t => Term::App {
+            op: Op::Ext(ExtOp::Uint256Val),
+            args: ArcOrd::new(vec![t]),
+            ret_ty: TermType::Bitvec {
+                n: TWO_HUNDRED_FIFTY_SIX,
+            },
+        },
+    }
+}
+
 // ---------- Helper functions for constructing compound terms ----------
 
 pub fn is_none(t: Term) -> Term {

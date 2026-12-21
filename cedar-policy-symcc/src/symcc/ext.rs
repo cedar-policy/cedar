@@ -30,15 +30,29 @@ use crate::extension_types::decimal::DecimalError;
 use super::extension_types::datetime::{Datetime, Duration};
 use super::extension_types::decimal::Decimal;
 use super::extension_types::ipaddr::IPNet;
+#[cfg(feature = "uint256")]
+use super::extension_types::uint256::{Uint256, Uint256Error};
 
 /// Internal representation of extension values.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 #[expect(missing_docs, reason = "self-explanatory")]
 pub enum Ext {
-    Decimal { d: Decimal },
-    Ipaddr { ip: IPNet },
-    Datetime { dt: Datetime },
-    Duration { d: Duration },
+    Decimal {
+        d: Decimal,
+    },
+    Ipaddr {
+        ip: IPNet,
+    },
+    Datetime {
+        dt: Datetime,
+    },
+    Duration {
+        d: Duration,
+    },
+    #[cfg(feature = "uint256")]
+    Uint256 {
+        u: Uint256,
+    },
 }
 
 /// Errors in [`Ext`] operations.
@@ -71,6 +85,10 @@ pub enum ExtError {
     /// IP error.
     #[error("IP error")]
     IPError(#[from] IPError),
+    /// uint256 error.
+    #[cfg(feature = "uint256")]
+    #[error("uint256 error")]
+    Uint256Error(#[from] Uint256Error),
 }
 
 impl Ext {
@@ -92,6 +110,12 @@ impl Ext {
     /// Parses an `ipaddr` extension value from a string.
     pub fn parse_ip(s: &str) -> Result<Ext, ExtError> {
         Ok(IPNet::from_str(s).map(|ip| Ext::Ipaddr { ip })?)
+    }
+
+    /// Parses a `uint256` extension value from a string.
+    #[cfg(feature = "uint256")]
+    pub fn parse_uint256(s: &str) -> Result<Ext, ExtError> {
+        Ok(Uint256::from_str(s).map(|u| Ext::Uint256 { u })?)
     }
 }
 
@@ -134,6 +158,8 @@ impl Ext {
                 Some(Ext::Datetime { dt: dt.offset(&d)? })
             }
             ("ip", &[arg]) => Self::parse_ip(arg.as_string()?.as_str()).ok(),
+            #[cfg(feature = "uint256")]
+            ("uint256", &[arg]) => Self::parse_uint256(arg.as_string()?.as_str()).ok(),
             _ => None,
         }
     }
@@ -212,6 +238,12 @@ impl TryFrom<&Ext> for Value {
             Ext::Ipaddr { ip } => {
                 call_extension_func(&ipaddr::extension(), "ip", &[format!("{}", ip).into()])
             }
+            #[cfg(feature = "uint256")]
+            Ext::Uint256 { u } => call_extension_func(
+                &cedar_policy_core::extensions::uint256::extension(),
+                "uint256",
+                &[u.to_string().into()],
+            ),
         }
     }
 }

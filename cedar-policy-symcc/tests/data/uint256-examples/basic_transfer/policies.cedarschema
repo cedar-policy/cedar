@@ -1,0 +1,41 @@
+// Token transfers with amounts in base units (wei), as unsigned 256-bit
+// integers. Optional nested records model fields that only some
+// transactions, accounts or users carry.
+entity Group;
+entity User in [Group] {
+  role: String,
+  approvalPolicy?: {
+    quorum?: {
+      threshold: uint256,
+      minApprovals?: Long,
+    },
+  },
+};
+entity Account {
+  owner: User,
+  frozen?: Bool,
+  limits?: {
+    perTransfer?: uint256,
+    daily?: {
+      remaining?: uint256,
+    },
+  },
+};
+action transfer, approve appliesTo {
+  principal: User,
+  resource: Account,
+  context: {
+    tx: {
+      value: uint256,
+      fee?: {
+        maxFeePerGas?: uint256,
+        gasLimit?: uint256,
+      },
+      approvals?: {
+        count: Long,
+        highValue?: { cosigned: Bool },
+      },
+    },
+    allowance?: { remaining?: uint256 },
+  },
+};

@@ -147,6 +147,10 @@ impl TermType {
                 "duration" => Ok(TermType::Ext {
                     xty: ExtType::Duration,
                 }),
+                #[cfg(feature = "uint256")]
+                "uint256" => Ok(TermType::Ext {
+                    xty: ExtType::Uint256,
+                }),
                 name => Err(CompileError::UnsupportedFeature(format!(
                     "unsupported extension {name}"
                 ))),

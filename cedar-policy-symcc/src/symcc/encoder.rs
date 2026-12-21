@@ -248,6 +248,11 @@ impl<S: tokio::io::AsyncWrite + Unpin + Send> Encoder<'_, S> {
                 self.declare_type("Datetime", ["(Datetime (datetimeVal (_ BitVec 64)))"])
                     .await
             }
+            #[cfg(feature = "uint256")]
+            ExtType::Uint256 => {
+                self.declare_type("Uint256", ["(Uint256 (uint256Val (_ BitVec 256)))"])
+                    .await
+            }
         }
     }
 
@@ -701,6 +706,11 @@ fn encode_ext(e: &Ext) -> SmolStr {
             let bv_enc = encode_bitvec(&BitVec::of_i128(SIXTY_FOUR, i64::from(dt).into()));
             format_smolstr!("(Datetime {bv_enc})")
         }
+        #[cfg(feature = "uint256")]
+        Ext::Uint256 { u } => {
+            let bv_enc = encode_bitvec(&u.to_bitvec());
+            format_smolstr!("(Uint256 {bv_enc})")
+        }
     }
 }
 
@@ -716,6 +726,8 @@ fn encode_ext_op(ext_op: &ExtOp) -> &'static str {
         ExtOp::DatetimeOfBitVec => "Datetime",
         ExtOp::DurationVal => "durationVal",
         ExtOp::DurationOfBitVec => "Duration",
+        #[cfg(feature = "uint256")]
+        ExtOp::Uint256Val => "uint256Val",
     }
 }
 

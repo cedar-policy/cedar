@@ -5,7 +5,9 @@ With this library, you can
 - Formally verify a number of useful properties about your Cedar policies with concrete counterexamples.
 
 Our symbolic compiler and verifiers have been [formally modeled and verified in Lean](https://github.com/cedar-policy/cedar-spec/tree/main/cedar-lean#verified-properties)
-to guarantee trustworthy verification results.
+to guarantee trustworthy verification results. The experimental `uint256` feature
+([RFC 117](https://github.com/cedar-policy/rfcs/pull/117)) is not yet covered
+by the Lean model.
 
 SymCC currently supports formally verifying the following properties:
 - Policy never errors (`CedarSymCompiler::check_never_errors_opt`).

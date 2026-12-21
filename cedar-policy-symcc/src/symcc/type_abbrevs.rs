@@ -62,6 +62,8 @@ pub const SIXTY_FOUR: Width = NonZeroU32::new(64).expect("64 is not 0"); // this
 pub const HUNDRED_TWENTY: Width = NonZeroU32::new(120).expect("120 is not 0"); // this `expect()` is evaluated at compile-time because this is a `const`. Clippy is smart enough not to require `expect_used` for this.
 /// Width of 128 bits
 pub const HUNDRED_TWENTY_EIGHT: Width = NonZeroU32::new(128).expect("128 is not 0"); // this `expect()` is evaluated at compile-time because this is a `const`. Clippy is smart enough not to require `expect_used` for this.
+/// Width of 256 bits, the width of `uint256` values
+pub const TWO_HUNDRED_FIFTY_SIX: Width = NonZeroU32::new(256).expect("256 is not 0"); // this `expect()` is evaluated at compile-time because this is a `const`. Clippy is smart enough not to require `expect_used` for this.
 
 /// Convert `ast::EntityType` into `EntityType` in O(1)
 pub fn core_entity_type_into_entity_type(
@@ -83,6 +85,9 @@ pub enum ExtType {
     Decimal,
     DateTime,
     Duration,
+    /// The experimental `uint256` extension type (RFC 117)
+    #[cfg(feature = "uint256")]
+    Uint256,
 }
 
 /// Converts [`u32`] to [`Nat`].

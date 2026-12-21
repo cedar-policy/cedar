@@ -19,3 +19,5 @@
 pub mod datetime;
 pub mod decimal;
 pub mod ipaddr;
+#[cfg(feature = "uint256")]
+pub mod uint256;

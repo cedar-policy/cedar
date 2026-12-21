@@ -47,7 +47,8 @@
 //! changes in any release, including patch releases. Use those features at your
 //! own risk.
 //!
-//! - `experimental` — Enables all experimental features listed below.
+//! - `experimental` — Enables all experimental features listed below, except
+//!   `uint256`.
 //! - `tpe` — Type-aware partial evaluation / batched authorization.
 //! - `partial-eval` — Partial evaluation of Cedar policies. You should prefer `tpe` above.
 //! - `partial-validate` — Partial validation of Cedar policies.
@@ -62,6 +63,10 @@
 //!   behavior. API is stable, but will be removed in a future release.
 //! - (deprecated) `entity-manifest` — Entity manifest computation for entity slicing.
 //!   This feature is deprecated; you should use `tpe` instead.
+//! - `uint256` — The `uint256` extension type of
+//!   [RFC 117](https://github.com/cedar-policy/rfcs/pull/117):
+//!   unsigned 256-bit integers built with the `uint256` constructor and compared
+//!   with `<`, `<=`, `>` and `>=`. It is not enabled by `experimental`.
 //!
 //! # Untrusted input and stack overflows
 //!
