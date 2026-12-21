@@ -104,11 +104,9 @@ pub struct PartialEntity {
 }
 
 impl PartialEntity {
-    fn from_non_action_entity(
-        value: Entity,
-        schema: &ValidatorSchema,
-    ) -> Result<Self, EntitiesError> {
-        let (uid, attrs, ancestors, mut parents, tags) = value.into_inner();
+    /// Convert a concrete `Entity` into a `PartialEntity`
+    pub fn from_entity(e: Entity, schema: &ValidatorSchema) -> Result<Self, EntitiesError> {
+        let (uid, attrs, ancestors, mut parents, tags) = e.into_inner();
         parents.extend(ancestors);
         // Concrete attributes and tags are closed; `Self::new` closes them against the schema.
         let attrs = PartialRecord::closed(
@@ -123,39 +121,6 @@ impl PartialEntity {
                 .collect::<Result<Vec<_>, EntitiesError>>()?,
         );
         Self::new(uid, attrs, Some(parents), tags, schema)
-    }
-
-    fn from_action_entity(e: &Entity, schema: &ValidatorSchema) -> Result<Self, EntitiesError> {
-        // Actions cannot have attributes or tags
-        if let Some(attr) = e.keys().next() {
-            return Err(EntityValidationError::from(
-                EntitySchemaConformanceError::unexpected_entity_attr(e.uid().clone(), attr.clone()),
-            )
-            .into());
-        }
-        if let Some(tag) = e.tag_keys().next() {
-            return Err(EntityValidationError::from(
-                EntitySchemaConformanceError::unexpected_entity_tag(e.uid().clone(), tag.clone()),
-            )
-            .into());
-        }
-        // Concrete, so closed.
-        Self::new(
-            e.uid().clone(),
-            PartialRecord::closed([]),
-            Some(e.ancestors().cloned().collect()),
-            PartialRecord::closed([]),
-            schema,
-        )
-    }
-
-    /// Convert a concrete `Entity` into a `PartialEntity`
-    pub fn from_entity(e: Entity, schema: &ValidatorSchema) -> Result<Self, EntitiesError> {
-        if e.uid().is_action() {
-            Self::from_action_entity(&e, schema)
-        } else {
-            Self::from_non_action_entity(e, schema)
-        }
     }
 
     /// Construct a new [`PartialEntity`]
@@ -277,8 +242,9 @@ fn parse_value_map(
         .collect()
 }
 
-/// Parse an [`EntityJson`] into a [`PartialEntity`] according to `schema`
-pub fn parse_ejson(
+/// Parse an [`EntityJson`] into a [`PartialEntity`] closed against `schema`. The entity is not
+/// validated.
+pub(crate) fn parse_ejson(
     e: EntityJson,
     schema: &ValidatorSchema,
 ) -> Result<PartialEntity, JsonDeserializationError> {
@@ -340,12 +306,14 @@ pub fn parse_ejson(
         .transpose()?
         .unwrap_or_default();
 
-    Ok(PartialEntity {
+    let mut e = PartialEntity {
         uid,
         attrs,
         ancestors,
         tags,
-    })
+    };
+    e.close(schema);
+    Ok(e)
 }
 
 impl TCNode<EntityUID> for PartialEntity {
@@ -854,12 +822,7 @@ impl PartialEntities {
             .map_err(|e| JsonDeserializationError::Concrete(e.into()))?;
         let parsed = entities
             .into_iter()
-            .map(|e| {
-                parse_ejson(e, schema).map(|mut e| {
-                    e.close(schema);
-                    e
-                })
-            })
+            .map(|e| parse_ejson(e, schema))
             .collect::<Result<Vec<_>, _>>()?;
         Self::from_entities_map(Self::collect_unique(parsed.into_iter())?, schema, true)
     }
@@ -925,6 +888,9 @@ mod tests {
 
     #[test]
     fn basic() {
+        // Every attribute of `A` is optional, so the closed attributes are all unknown
+        let attrs =
+            || PartialRecord::closed(["a", "b", "c"].map(|a| (a.into(), AttrState::Unknown)));
         let schema = basic_schema();
         // A missing or `null` `tags` parses like `{}`: open, so every tag is unknown
         let json = serde_json::json!(
@@ -938,7 +904,7 @@ mod tests {
         );
         let ejson: EntityJson = serde_json::from_value(json).expect("should parse");
         assert_matches!(parse_ejson(ejson, &schema), Ok(e) => {
-            assert_eq!(e, PartialEntity { uid: r#"A::"""#.parse().unwrap(), attrs: PartialRecord::unknown(), ancestors: None, tags: PartialRecord::unknown() });
+            assert_eq!(e, PartialEntity { uid: r#"A::"""#.parse().unwrap(), attrs: attrs(), ancestors: None, tags: PartialRecord::unknown() });
         });
 
         // An explicit empty `tags` is the same
@@ -954,7 +920,7 @@ mod tests {
         );
         let ejson: EntityJson = serde_json::from_value(json).expect("should parse");
         assert_matches!(parse_ejson(ejson, &schema), Ok(e) => {
-            assert_eq!(e, PartialEntity { uid: r#"A::"""#.parse().unwrap(), attrs: PartialRecord::unknown(), ancestors: None, tags: PartialRecord::unknown() });
+            assert_eq!(e, PartialEntity { uid: r#"A::"""#.parse().unwrap(), attrs: attrs(), ancestors: None, tags: PartialRecord::unknown() });
         });
 
         let schema = basic_schema();
@@ -971,7 +937,7 @@ mod tests {
         );
         let ejson: EntityJson = serde_json::from_value(json).expect("should parse");
         assert_matches!(parse_ejson(ejson, &schema), Ok(e) => {
-            assert_eq!(e, PartialEntity { uid: r#"A::"""#.parse().unwrap(), attrs: PartialRecord::unknown(), ancestors: Some(HashSet::default()), tags: PartialRecord::unknown() });
+            assert_eq!(e, PartialEntity { uid: r#"A::"""#.parse().unwrap(), attrs: attrs(), ancestors: Some(HashSet::default()), tags: PartialRecord::unknown() });
         });
 
         let schema = basic_schema();
@@ -991,10 +957,11 @@ mod tests {
         );
         let ejson: EntityJson = serde_json::from_value(json).expect("should parse");
         assert_matches!(parse_ejson(ejson, &schema), Ok(e) => {
-            let expected_attrs = [
+            let expected_attrs = PartialRecord::closed([
+                ("a".into(), AttrState::Unknown),
                 ("b".into(), AttrState::Value(1.into())),
                 ("c".into(), AttrState::Value(Value::record(std::iter::once(("x", false)), None))),
-            ].into_iter().collect();
+            ]);
             assert_eq!(e, PartialEntity { uid: r#"A::"""#.parse().unwrap(), attrs: expected_attrs, ancestors: Some(HashSet::default()), tags: PartialRecord::unknown() });
         });
     }
@@ -1296,9 +1263,9 @@ mod test_validate {
         let schema = test_schema();
         let action = PartialEntity {
             uid: "Action::\"view\"".parse().unwrap(),
-            attrs: PartialRecord::unknown(),
+            attrs: PartialRecord::closed([]),
             ancestors: Some(HashSet::new()),
-            tags: PartialRecord::unknown(),
+            tags: PartialRecord::closed([]),
         };
 
         assert_matches!(action.validate(&schema), Ok(()));
@@ -1309,9 +1276,9 @@ mod test_validate {
         let schema = test_schema();
         let action = PartialEntity {
             uid: "Action::\"view\"".parse().unwrap(),
-            attrs: PartialRecord::unknown(),
+            attrs: PartialRecord::closed([]),
             ancestors: None,
-            tags: PartialRecord::unknown(),
+            tags: PartialRecord::closed([]),
         };
 
         assert_matches!(action.validate(&schema), Ok(()));
@@ -1322,7 +1289,7 @@ mod test_validate {
         let schema = test_schema();
         let action = PartialEntity {
             uid: "Action::\"view\"".parse().unwrap(),
-            attrs: PartialRecord::unknown(),
+            attrs: PartialRecord::closed([]),
             ancestors: Some(HashSet::new()),
             tags: PartialRecord::unknown(),
         };
@@ -1337,7 +1304,7 @@ mod test_validate {
             uid: "Action::\"view\"".parse().unwrap(),
             attrs: PartialRecord::unknown(),
             ancestors: Some(HashSet::new()),
-            tags: PartialRecord::unknown(),
+            tags: PartialRecord::closed([]),
         };
 
         assert_matches!(action.validate(&schema), Ok(()));
@@ -1353,7 +1320,7 @@ mod test_validate {
                 AttrState::Value(Value::from("value")),
             )]),
             ancestors: Some(HashSet::new()),
-            tags: PartialRecord::unknown(),
+            tags: PartialRecord::closed([]),
         };
 
         assert_matches!(
@@ -1369,7 +1336,7 @@ mod test_validate {
         let schema = test_schema();
         let action = PartialEntity {
             uid: "Action::\"view\"".parse().unwrap(),
-            attrs: PartialRecord::unknown(),
+            attrs: PartialRecord::closed([]),
             ancestors: Some(HashSet::new()),
             tags: PartialRecord::from_iter([(
                 "unexpected_tag".into(),
@@ -1390,9 +1357,9 @@ mod test_validate {
         let schema = test_schema();
         let action = PartialEntity {
             uid: "Action::\"view\"".parse().unwrap(),
-            attrs: PartialRecord::unknown(),
+            attrs: PartialRecord::closed([]),
             ancestors: Some(HashSet::from_iter(["Action::\"other\"".parse().unwrap()])),
-            tags: PartialRecord::unknown(),
+            tags: PartialRecord::closed([]),
         };
 
         assert_matches!(
@@ -1408,9 +1375,9 @@ mod test_validate {
         let schema = test_schema();
         let action = PartialEntity {
             uid: "Action::\"other\"".parse().unwrap(),
-            attrs: PartialRecord::unknown(),
+            attrs: PartialRecord::closed([]),
             ancestors: Some(HashSet::new()),
-            tags: PartialRecord::unknown(),
+            tags: PartialRecord::closed([]),
         };
 
         assert_matches!(
