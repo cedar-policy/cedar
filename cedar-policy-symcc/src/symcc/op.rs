@@ -52,6 +52,8 @@ pub enum ExtOp {
     IpaddrIsV4,
     IpaddrPrefixV4,
     IpaddrPrefixV6,
+    #[cfg(feature = "uint256")]
+    Uint256Val,
 }
 
 /// Variants must be defined in alphabetical order, so that the derived `Ord`
@@ -128,6 +130,8 @@ impl ExtOp {
             ExtOp::DatetimeOfBitVec => "datetime.ofBitVec",
             ExtOp::DurationVal => "duration.val",
             ExtOp::DurationOfBitVec => "duration.ofBitVec",
+            #[cfg(feature = "uint256")]
+            ExtOp::Uint256Val => "uint256.val",
         }
     }
 }

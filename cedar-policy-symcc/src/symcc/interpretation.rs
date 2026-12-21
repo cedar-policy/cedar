@@ -326,6 +326,8 @@ impl Term {
                         ExtOp::DatetimeOfBitVec => factory::ext_datetime_of_bitvec(arg),
                         ExtOp::DurationVal => factory::ext_duration_val(arg),
                         ExtOp::DurationOfBitVec => factory::ext_duration_of_bitvec(arg),
+                        #[cfg(feature = "uint256")]
+                        ExtOp::Uint256Val => factory::ext_uint256_val(arg),
                     }
                 }
 

@@ -220,6 +220,11 @@ pub fn compile_app2(op2: BinaryOp, t1: Term, t2: Term, es: &SymEntities) -> Resu
             factory::ext_duration_val(t1),
             factory::ext_duration_val(t2),
         ))),
+        #[cfg(feature = "uint256")]
+        (Less, Ext { xty: Uint256 }, Ext { xty: Uint256 }) => Ok(some_of(factory::bvult(
+            factory::ext_uint256_val(t1),
+            factory::ext_uint256_val(t2),
+        ))),
         (LessEq, Bitvec { n: SIXTY_FOUR }, Bitvec { n: SIXTY_FOUR }) => {
             Ok(some_of(factory::bvsle(t1, t2)))
         }
@@ -230,6 +235,11 @@ pub fn compile_app2(op2: BinaryOp, t1: Term, t2: Term, es: &SymEntities) -> Resu
         (LessEq, Ext { xty: Duration }, Ext { xty: Duration }) => Ok(some_of(factory::bvsle(
             factory::ext_duration_val(t1),
             factory::ext_duration_val(t2),
+        ))),
+        #[cfg(feature = "uint256")]
+        (LessEq, Ext { xty: Uint256 }, Ext { xty: Uint256 }) => Ok(some_of(factory::bvule(
+            factory::ext_uint256_val(t1),
+            factory::ext_uint256_val(t2),
         ))),
         (Add, Bitvec { n: SIXTY_FOUR }, Bitvec { n: SIXTY_FOUR }) => Ok(factory::if_false(
             factory::bvsaddo(t1.clone(), t2.clone()),
@@ -619,6 +629,11 @@ pub fn compile_call(xfn: &cedar_policy_core::ast::Name, ts: Vec<Term>) -> Result
         ("ip", 1) => {
             let t1 = extract_first(ts);
             compile_call0(Ext::parse_ip, t1)
+        }
+        #[cfg(feature = "uint256")]
+        ("uint256", 1) => {
+            let t1 = extract_first(ts);
+            compile_call0(Ext::parse_uint256, t1)
         }
         ("isIpv4", 1) => {
             let t1 = extract_first(ts);

@@ -14,6 +14,13 @@ Starting with version 3.2.4, changes marked with a star (*) are _language breaki
 
 Cedar Language Version: TBD
 
+### Added
+
+- Implemented [RFC 117 (`uint256` extension)](https://github.com/cedar-policy/rfcs/pull/117)
+  as the experimental `uint256` feature, which `experimental` does not enable: the `uint256` constructor, a
+  separate `uint256` type compared with `<`, `<=`, `>` and `>=`, `Expression::new_uint256`,
+  `RestrictedExpression::new_uint256`, and the `pst::UnaryOp::Uint256` variant.
+
 ## [4.16.0] - 2026-12-16
 
 Cedar Language Version: 4.7

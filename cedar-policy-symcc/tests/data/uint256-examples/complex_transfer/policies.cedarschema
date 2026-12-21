@@ -1,0 +1,32 @@
+// complex_transfer schema (uint256 amounts)
+entity Group;
+entity User in [Group] {
+  role: String,
+  frozen: Bool,
+  feeCap: uint256,
+  dailyLimit: uint256,
+};
+entity Account in [Group] {
+  asset: String,
+  allowedTokenIds: Set<uint256>,
+  limits: { perTransfer: uint256, approvalThreshold: uint256 },
+};
+action transfer appliesTo {
+  principal: User,
+  resource: Account,
+  context: {
+    tx: { value: uint256, tokenId: uint256, tokenIds: Set<uint256> },
+    allowance: { remaining: uint256 },
+    fee: { max: uint256, priority: uint256 },
+    approval?: { granted: Bool },
+    route?: {
+      hop1?: {
+        cap?: uint256,
+        hop2?: {
+          cap?: uint256,
+          hop3?: { cap?: uint256, hop4?: { cap?: uint256 } },
+        },
+      },
+    },
+  },
+};

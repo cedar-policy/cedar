@@ -400,3 +400,92 @@ fn datetime_extension_typecheck_fails() {
         )
     );
 }
+
+#[test]
+#[cfg(feature = "uint256")]
+fn uint256_extension_typechecks() {
+    use crate::ast::Name;
+
+    let uint256_name =
+        Name::parse_unqualified_name("uint256").expect("should be a valid identifier");
+    for src in [
+        r#"uint256("0")"#,
+        r#"uint256("0x8ac7230489e80000")"#,
+        r#"uint256("115792089237316195423570985008687907853269984665640564039457584007913129639935")"#,
+    ] {
+        let expr = Expr::from_str(src).expect("parsing should succeed");
+        assert_typechecks_empty_schema(&expr, &Type::extension(uint256_name.clone()));
+    }
+    for op in ["<", "<=", ">", ">=", "==", "!="] {
+        let src = format!(r#"uint256("1") {op} uint256("0x2")"#);
+        let expr = Expr::from_str(&src).expect("parsing should succeed");
+        assert_typechecks_empty_schema(&expr, &Type::primitive_boolean());
+    }
+}
+
+#[test]
+#[cfg(feature = "uint256")]
+fn uint256_extension_typecheck_fails() {
+    use crate::ast::Name;
+
+    let uint256_name =
+        Name::parse_unqualified_name("uint256").expect("should be a valid identifier");
+
+    let src = "uint256(3)";
+    let expr = Expr::from_str(src).expect("parsing should succeed");
+    let errors = assert_typecheck_fails_empty_schema(&expr, &Type::extension(uint256_name.clone()));
+    let type_error = assert_exactly_one_diagnostic(errors);
+    assert_eq!(
+        type_error,
+        ValidationError::expected_type(
+            get_loc(src, "3"),
+            expr_id_placeholder(),
+            Type::primitive_string(),
+            Type::primitive_long(),
+            None,
+        )
+    );
+
+    // malformed, negative and out-of-range literals are rejected with a help
+    // message specific to the problem
+    let out_of_range =
+        "115792089237316195423570985008687907853269984665640564039457584007913129639936";
+    for (arg, help) in [
+        ("1.0", "a uint256 string is decimal digits like `1000`, or `0x` followed by hex digits like `0x3e8`"),
+        ("0X10", "a uint256 string is decimal digits like `1000`, or `0x` followed by hex digits like `0x3e8`"),
+        ("-1", "uint256 values are unsigned; the value must be in range 0 to 2^256-1"),
+        (out_of_range, "the value must be in range 0 to 2^256-1"),
+    ] {
+        let src = format!(r#"uint256("{arg}")"#);
+        let expr = Expr::from_str(&src).expect("parsing should succeed");
+        let errors =
+            assert_typecheck_fails_empty_schema(&expr, &Type::extension(uint256_name.clone()));
+        let type_error = assert_exactly_one_diagnostic(errors);
+        assert_eq!(
+            type_error,
+            ValidationError::function_argument_validation(
+                get_loc(&src, &src),
+                expr_id_placeholder(),
+                format!("failed to parse as a uint256 value: `\"{arg}\"`"),
+                Some(help.into()),
+            ),
+            "{src}"
+        );
+    }
+
+    // no comparison or arithmetic against `Long`
+    // (`if` without a least upper bound is covered with a schema in
+    // `cedar-policy/tests/uint256.rs`; here a literal guard would type only
+    // the branch it selects)
+    for (src, ty) in [
+        (r#"uint256("1") < 1"#, Type::primitive_boolean()),
+        (r#"1 <= uint256("1")"#, Type::primitive_boolean()),
+        (r#"uint256("1") == 1"#, Type::primitive_boolean()),
+        (r#"uint256("1") + 1"#, Type::primitive_long()),
+        (r#"uint256("1") - uint256("1")"#, Type::primitive_long()),
+    ] {
+        let expr = Expr::from_str(src).expect("parsing should succeed");
+        let errors = assert_typecheck_fails_empty_schema(&expr, &ty);
+        assert!(!errors.is_empty(), "{src}");
+    }
+}

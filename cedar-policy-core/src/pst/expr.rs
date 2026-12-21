@@ -281,6 +281,7 @@ pub enum Var {
 /// ip("10.0.0.1")              // Ip
 /// datetime("2024-01-01")      // Datetime
 /// duration("1h30m")           // Duration
+/// uint256("1000")             // Uint256 (feature `uint256`)
 ///
 /// // IP extension methods
 /// ip("10.0.0.1").isIpv4()     // IsIPv4
@@ -336,6 +337,9 @@ pub enum UnaryOp {
     ToHours,
     /// `expr.toDays()`
     ToDays,
+    /// `uint256("...")`, from the experimental `uint256` extension
+    #[cfg(feature = "uint256")]
+    Uint256,
 }
 
 impl UnaryOp {
@@ -360,6 +364,8 @@ impl UnaryOp {
             UnaryOp::ToMinutes => Some(&extensions::datetime::constants::TO_MINUTES_NAME),
             UnaryOp::ToHours => Some(&extensions::datetime::constants::TO_HOURS_NAME),
             UnaryOp::ToDays => Some(&extensions::datetime::constants::TO_DAYS_NAME),
+            #[cfg(feature = "uint256")]
+            UnaryOp::Uint256 => Some(&extensions::uint256::constants::UINT256_FROM_STR_NAME),
         }
     }
 
@@ -381,6 +387,8 @@ impl UnaryOp {
             "toMinutes" => Some(UnaryOp::ToMinutes),
             "toHours" => Some(UnaryOp::ToHours),
             "toDays" => Some(UnaryOp::ToDays),
+            #[cfg(feature = "uint256")]
+            "uint256" => Some(UnaryOp::Uint256),
             _ => None,
         }
     }
@@ -1899,6 +1907,8 @@ mod tests {
                 UnaryOp::ToMinutes,
                 UnaryOp::ToHours,
                 UnaryOp::ToDays,
+                #[cfg(feature = "uint256")]
+                UnaryOp::Uint256,
             ];
 
             for op in ops {

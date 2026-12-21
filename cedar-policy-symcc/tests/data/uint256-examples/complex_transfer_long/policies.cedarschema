@@ -1,0 +1,32 @@
+// complex_transfer schema (Long amounts)
+entity Group;
+entity User in [Group] {
+  role: String,
+  frozen: Bool,
+  feeCap: Long,
+  dailyLimit: Long,
+};
+entity Account in [Group] {
+  asset: String,
+  allowedTokenIds: Set<Long>,
+  limits: { perTransfer: Long, approvalThreshold: Long },
+};
+action transfer appliesTo {
+  principal: User,
+  resource: Account,
+  context: {
+    tx: { value: Long, tokenId: Long, tokenIds: Set<Long> },
+    allowance: { remaining: Long },
+    fee: { max: Long, priority: Long },
+    approval?: { granted: Bool },
+    route?: {
+      hop1?: {
+        cap?: Long,
+        hop2?: {
+          cap?: Long,
+          hop3?: { cap?: Long, hop4?: { cap?: Long } },
+        },
+      },
+    },
+  },
+};

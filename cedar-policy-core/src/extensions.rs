@@ -30,6 +30,8 @@ pub mod chrono;
 #[cfg(feature = "datetime")]
 pub mod datetime;
 pub mod partial_evaluation;
+#[cfg(feature = "uint256")]
+pub mod uint256;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
@@ -54,6 +56,8 @@ static ALL_AVAILABLE_EXTENSION_OBJECTS: LazyLock<Vec<Extension>> = LazyLock::new
         decimal::extension(),
         #[cfg(feature = "datetime")]
         datetime::extension(),
+        #[cfg(feature = "uint256")]
+        uint256::extension(),
         #[cfg(feature = "partial-eval")]
         partial_evaluation::extension(),
     ]

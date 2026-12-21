@@ -5044,6 +5044,18 @@ impl Expression {
             vec![src_expr],
         ))
     }
+
+    /// Create an expression representing an unsigned 256-bit integer.
+    /// This function does not perform error checking on the source string,
+    /// it creates an expression that calls the `uint256` constructor.
+    #[cfg(feature = "uint256")]
+    pub fn new_uint256(src: impl AsRef<str>) -> Self {
+        let src_expr = ast::Expr::val(src.as_ref());
+        Self(ast::Expr::call_extension_fn(
+            uint256_extension_name(),
+            vec![src_expr],
+        ))
+    }
 }
 
 #[cfg(test)]
@@ -5196,6 +5208,18 @@ impl RestrictedExpression {
         ))
     }
 
+    /// Create an expression representing an unsigned 256-bit integer.
+    /// This function does not perform error checking on the source string,
+    /// it creates an expression that calls the `uint256` constructor.
+    #[cfg(feature = "uint256")]
+    pub fn new_uint256(src: impl AsRef<str>) -> Self {
+        let src_expr = ast::RestrictedExpr::val(src.as_ref());
+        Self(ast::RestrictedExpr::call_extension_fn(
+            uint256_extension_name(),
+            [src_expr],
+        ))
+    }
+
     /// Create an unknown expression
     #[cfg(feature = "partial-eval")]
     pub fn new_unknown(name: impl AsRef<str>) -> Self {
@@ -5244,6 +5268,15 @@ fn duration_extension_name() -> ast::Name {
         reason = "This is a constant and is known to be safe, verified by a test"
     )]
     ast::Name::unqualified_name("duration".parse().unwrap())
+}
+
+#[cfg(feature = "uint256")]
+fn uint256_extension_name() -> ast::Name {
+    #[expect(
+        clippy::unwrap_used,
+        reason = "This is a constant and is known to be safe, verified by a test"
+    )]
+    ast::Name::unqualified_name("uint256".parse().unwrap())
 }
 
 impl RestrictedExpression {

@@ -33,6 +33,8 @@ insta = "1.47"
 
 [features]
 experimental = []
+# Experimental `uint256` extension (RFC 117); not part of `default`
+uint256 = ["cedar-policy/uint256", "cedar-policy-core/uint256"]
 
 [lints]
 workspace = true

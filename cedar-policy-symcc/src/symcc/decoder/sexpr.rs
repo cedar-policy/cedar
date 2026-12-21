@@ -23,7 +23,11 @@ use miette::Diagnostic;
 use smol_str::{SmolStr, SmolStrBuilder};
 use thiserror::Error;
 
-use crate::{bitvec::BitVec, symcc::encoder::SMT_LIB_MAX_CODE_POINT, type_abbrevs::Width};
+use crate::{
+    bitvec::BitVec,
+    symcc::encoder::SMT_LIB_MAX_CODE_POINT,
+    type_abbrevs::{Nat, Width},
+};
 
 /// Errors during s-expression parsing
 #[derive(Debug, Diagnostic, Error)]
@@ -324,25 +328,19 @@ fn tokenize(src: &[u8]) -> Result<Vec<Token>, SExprParseError> {
                             clippy::indexing_slicing,
                             reason = "start <= i <= src.len() thus slicing should not panic"
                         )]
-                        let num = str::from_utf8(&src[start..i])?;
-                        let num = u128::from_str_radix(num, radix)?;
-
-                        // Do a sign-extension from i<width> to i<128>
-                        let num = if width != 0 && width < 128 && (1u128 << (width - 1)) & num != 0
-                        {
-                            ((u128::MAX << width) | num) as i128
-                        } else {
-                            num as i128
-                        };
+                        let digits = &src[start..i];
 
                         let width =
                             u32::try_from(width).map_err(|_| SExprParseError::IntegerOverflow)?;
                         let width = Width::new(width).ok_or(SExprParseError::ZeroWidthBitVec)?;
 
-                        tokens.push(Token::Atom(SExpr::BitVec(BitVec::of_int(
-                            width,
-                            num.into(),
-                        ))));
+                        // The digits are the unsigned value of the bitvector, which can be
+                        // wider than 128 bits. They are non-empty (`width` is nonzero) and
+                        // all valid in `radix`, so `parse_bytes` returns `Some`.
+                        let num = Nat::parse_bytes(digits, radix)
+                            .ok_or(SExprParseError::UnexpectedEnd)?;
+
+                        tokens.push(Token::Atom(SExpr::BitVec(BitVec::of_nat(width, num))));
                     } else {
                         return Err(SExprParseError::UnexpectedEnd);
                     }
@@ -578,8 +576,6 @@ mod string_encode_decode_test {
 
 #[cfg(test)]
 mod test_sexpr_parse {
-    use std::num::IntErrorKind;
-
     use crate::type_abbrevs::Width;
 
     use super::*;
@@ -690,6 +686,39 @@ mod test_sexpr_parse {
         );
     }
 
+    /// `#b`/`#x` literals denote the unsigned value of their digits at any width,
+    /// including widths of 128 bits and above.
+    #[test]
+    fn bitvec_wide() {
+        use num_bigint::BigUint;
+        let pow2 = |n: u32| BigUint::from(1u8) << n;
+        let check = |width: u32, v: BigUint| {
+            let expected = SExpr::BitVec(BitVec::of_nat(Width::new(width).unwrap(), v.clone()));
+            let bin = format!("#b{v:0w$b}", w = width as usize);
+            assert_eq!(parse_sexpr(bin.as_bytes()).unwrap(), expected, "{bin}");
+            if width.is_multiple_of(4) {
+                let hex = format!("#x{v:0w$x}", w = (width / 4) as usize);
+                assert_eq!(parse_sexpr(hex.as_bytes()).unwrap(), expected, "{hex}");
+            }
+        };
+        // 64 and 128 bits (the widths Cedar types use today), top bit set
+        check(64, pow2(63));
+        check(128, pow2(127));
+        check(128, pow2(128) - pow2(112)); // the IPv6 address ffff::
+        check(128, pow2(128) - 1u8);
+        // 129 bits: the narrowest literal wider than 128 bits
+        check(129, pow2(128));
+        check(129, pow2(129) - 1u8);
+        // 132 bits: the narrowest `#x` literal wider than 128 bits
+        check(132, pow2(128));
+        // 256 bits
+        check(256, BigUint::from(5u8));
+        check(256, pow2(127));
+        check(256, pow2(128));
+        check(256, pow2(255));
+        check(256, pow2(256) - 1u8);
+    }
+
     #[test]
     fn bitvec_indexed() {
         assert_eq!(
@@ -741,22 +770,8 @@ mod test_sexpr_parse {
             Err(SExprParseError::TrailingTokens)
         );
         assert_matches!(parse_sexpr(b"#"), Err(SExprParseError::UnexpectedEnd));
-        assert_matches!(
-            parse_sexpr(b"#b"),
-            Err(SExprParseError::ParseIntError(e)) if e.kind() == &IntErrorKind::Empty
-        );
-        assert_matches!(
-            parse_sexpr(b"#b111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111"),
-            Err(SExprParseError::ParseIntError(e)) if e.kind() == &IntErrorKind::PosOverflow
-        );
-        assert_matches!(
-            parse_sexpr(b"#x"),
-            Err(SExprParseError::ParseIntError(e)) if e.kind() == &IntErrorKind::Empty
-        );
-        assert_matches!(
-            parse_sexpr(b"#xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF1"),
-            Err(SExprParseError::ParseIntError(e)) if e.kind() == &IntErrorKind::PosOverflow
-        );
+        assert_matches!(parse_sexpr(b"#b"), Err(SExprParseError::ZeroWidthBitVec));
+        assert_matches!(parse_sexpr(b"#x"), Err(SExprParseError::ZeroWidthBitVec));
         assert_matches!(parse_sexpr(b"#y"), Err(SExprParseError::UnexpectedEnd));
         assert_matches!(parse_sexpr(b""), Err(SExprParseError::UnexpectedEnd));
         assert_matches!(parse_sexpr(b"  "), Err(SExprParseError::UnexpectedEnd));

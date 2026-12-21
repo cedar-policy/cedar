@@ -171,6 +171,10 @@ impl TermPrim {
             TermPrim::Ext(Ext::Datetime { .. }) => TermType::Ext {
                 xty: ExtType::DateTime,
             },
+            #[cfg(feature = "uint256")]
+            TermPrim::Ext(Ext::Uint256 { .. }) => TermType::Ext {
+                xty: ExtType::Uint256,
+            },
         }
     }
 }

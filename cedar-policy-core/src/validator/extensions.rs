@@ -41,6 +41,9 @@ pub mod decimal;
 #[cfg(feature = "datetime")]
 pub mod datetime;
 
+#[cfg(feature = "uint256")]
+pub mod uint256;
+
 pub mod partial_evaluation;
 
 static ALL_AVAILABLE_EXTENSION_SCHEMA_OBJECTS: LazyLock<Vec<ExtensionSchema>> =
@@ -52,6 +55,8 @@ static ALL_AVAILABLE_EXTENSION_SCHEMA_OBJECTS: LazyLock<Vec<ExtensionSchema>> =
             decimal::extension_schema(),
             #[cfg(feature = "datetime")]
             datetime::extension_schema(),
+            #[cfg(feature = "uint256")]
+            uint256::extension_schema(),
             #[cfg(feature = "partial-eval")]
             partial_evaluation::extension_schema(),
         ]

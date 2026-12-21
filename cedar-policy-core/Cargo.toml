@@ -45,6 +45,8 @@ default = ["ipaddr", "decimal", "datetime"]
 ipaddr = []
 decimal = []
 datetime = []
+# Experimental `uint256` extension (RFC 117); not part of `default`
+uint256 = []
 
 # Enables `Arbitrary` implementations for several types in this crate
 arbitrary = ["dep:arbitrary"]
@@ -84,5 +86,5 @@ rstest = "0.29.0"
 workspace = true
 
 [package.metadata.docs.rs]
-features = ["experimental", "unstable-tooling", "test-util"]
+features = ["experimental", "unstable-tooling", "test-util", "uint256"]
 rustdoc-args = ["--cfg", "docsrs"]

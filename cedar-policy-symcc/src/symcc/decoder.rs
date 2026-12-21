@@ -31,6 +31,8 @@ use crate::symcc::env::SymEntityData;
 use crate::symcc::extension_types::ipaddr::{
     CIDRv4, CIDRv6, IPv4Addr, IPv4Prefix, IPv6Addr, IPv6Prefix,
 };
+#[cfg(feature = "uint256")]
+use crate::symcc::type_abbrevs::TWO_HUNDRED_FIFTY_SIX;
 use crate::symcc::type_abbrevs::{ExtType, Width, SIXTY_FOUR};
 use crate::SymEnv;
 
@@ -40,6 +42,8 @@ use super::ext::Ext;
 use super::extension_types::datetime::{Datetime, Duration};
 use super::extension_types::decimal::Decimal;
 use super::extension_types::ipaddr::IPNet;
+#[cfg(feature = "uint256")]
+use super::extension_types::uint256::Uint256;
 use super::factory;
 use super::function::Udf;
 use super::interpretation::Interpretation;
@@ -209,6 +213,11 @@ impl TermType {
                 ExtType::IpAddr => Term::Prim(TermPrim::Ext(Ext::Ipaddr {
                     ip: IPNet::default(),
                 })),
+
+                #[cfg(feature = "uint256")]
+                ExtType::Uint256 => Term::Prim(TermPrim::Ext(Ext::Uint256 {
+                    u: Uint256::default(),
+                })),
             },
 
             TermType::Option { ty } => Term::None(ty.as_ref().clone()),
@@ -291,6 +300,10 @@ impl SExpr {
                     }),
                     "Datetime" => Ok(TermType::Ext {
                         xty: ExtType::DateTime,
+                    }),
+                    #[cfg(feature = "uint256")]
+                    "Uint256" => Ok(TermType::Ext {
+                        xty: ExtType::Uint256,
                     }),
 
                     // Entity or record type
@@ -586,6 +599,16 @@ impl SExpr {
                     .try_into()
                     .map_err(|_| DecodeError::IntegerOverflow)?;
                 Ok(Term::Prim(TermPrim::Ext(Ext::Duration { d: d.into() })))
+            }
+
+            // Uint256
+            #[cfg(feature = "uint256")]
+            [SExpr::Symbol(uint256), SExpr::BitVec(bv)]
+                if uint256 == "Uint256" && bv.width() == TWO_HUNDRED_FIFTY_SIX =>
+            {
+                let u = Uint256::try_from(bv.to_nat())
+                    .map_err(|_| DecodeError::UnknownLiteral(self.clone()))?;
+                Ok(Term::Prim(TermPrim::Ext(Ext::Uint256 { u })))
             }
 
             // IPv4/IPv6
@@ -1045,6 +1068,61 @@ mod test_decode {
             },
             BitVec::of_u128(NonZeroU32::new(8).unwrap(), 42),
         );
+    }
+
+    #[cfg(feature = "uint256")]
+    #[test]
+    fn decode_uint256() {
+        use crate::symcc::{ext::Ext, extension_types::uint256::Uint256, type_abbrevs::ExtType};
+        use num_bigint::BigUint;
+        let one = BigUint::from(1u8);
+        for v in [
+            BigUint::from(0u8),
+            &one << 127u32,
+            (&one << 128u32) - 1u8,
+            &one << 200u32,
+            (&one << 256u32) - 1u8,
+        ] {
+            let expected = Term::Prim(TermPrim::Ext(Ext::Uint256 {
+                u: Uint256::try_from(v.clone()).unwrap(),
+            }));
+            for model in [
+                format!("((define-fun x () Uint256 (Uint256 #x{v:064x})))"),
+                format!("((define-fun x () Uint256 (Uint256 #b{v:0256b})))"),
+            ] {
+                assert_decode_var(
+                    &model,
+                    "x".into(),
+                    TermType::Ext {
+                        xty: ExtType::Uint256,
+                    },
+                    expected.clone(),
+                );
+            }
+        }
+    }
+
+    /// Like the `Decimal` arm, the `Uint256` arm accepts only a `#b`/`#x`
+    /// literal of its exact width.
+    #[cfg(feature = "uint256")]
+    #[test]
+    fn decode_uint256_rejects_other_arguments() {
+        let id_maps = IdMaps {
+            types: BTreeMap::new(),
+            vars: BTreeMap::new(),
+            uufs: BTreeMap::new(),
+            enums: BTreeMap::new(),
+        };
+        for lit in [
+            "(Uint256 #x05)".to_string(),
+            format!("(Uint256 #x{:065x})", 5u8),
+            "(Uint256 #x0000000000000005)".to_string(),
+            "(Uint256 (_ bv5 256))".to_string(),
+            "(Uint256 5)".to_string(),
+        ] {
+            let sexpr = parse_sexpr(lit.as_bytes()).unwrap();
+            assert!(sexpr.decode_literal(&id_maps).is_err(), "{lit}");
+        }
     }
 
     #[test]

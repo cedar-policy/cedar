@@ -1,0 +1,41 @@
+// The Long twin of `basic_transfer`: the same schema with amounts in gwei,
+// as signed 64-bit integers. Optional nested records model fields that only some
+// transactions, accounts or users carry.
+entity Group;
+entity User in [Group] {
+  role: String,
+  approvalPolicy?: {
+    quorum?: {
+      threshold: Long,
+      minApprovals?: Long,
+    },
+  },
+};
+entity Account {
+  owner: User,
+  frozen?: Bool,
+  limits?: {
+    perTransfer?: Long,
+    daily?: {
+      remaining?: Long,
+    },
+  },
+};
+action transfer, approve appliesTo {
+  principal: User,
+  resource: Account,
+  context: {
+    tx: {
+      value: Long,
+      fee?: {
+        maxFeePerGas?: Long,
+        gasLimit?: Long,
+      },
+      approvals?: {
+        count: Long,
+        highValue?: { cosigned: Bool },
+      },
+    },
+    allowance?: { remaining?: Long },
+  },
+};
