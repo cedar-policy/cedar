@@ -25,6 +25,7 @@ use crate::ast::IsInfallible;
 use crate::ast::{self, UnwrapInfallible};
 use crate::expr_builder;
 use crate::extensions;
+use crate::from_normalized_str::FromNormalizedStr;
 use crate::pst::err::error_body::{
     InvalidAnnotationError, InvalidEntityTypeError, PolicyMissingLinkIdError, UnsupportedErrorNode,
     WrongSlotPositionError,
@@ -103,7 +104,7 @@ impl TryFrom<Template> for ast::Template {
             .into_iter()
             .map(|(key, val)| {
                 let value = if val.is_empty() { None } else { Some(val) };
-                let id = key.parse::<ast::AnyId>().map_err(|p| {
+                let id = ast::AnyId::from_normalized_str(&key).map_err(|p| {
                     PstConstructionError::InvalidAnnotation(InvalidAnnotationError::new(format!(
                         "invalid key: {p}"
                     )))
@@ -1392,20 +1393,20 @@ mod tests {
         use smol_str::SmolStr;
         use std::collections::BTreeMap;
 
-        let mut annotations = BTreeMap::new();
-        annotations.insert("not valid!!".to_string(), SmolStr::new("v"));
-        let template = Template::new(
-            "p0",
-            Effect::Permit,
-            PrincipalConstraint::Any,
-            ActionConstraint::Any,
-            ResourceConstraint::Any,
-        )
-        .with_annotations(annotations);
-        let result: Result<ast::Template, _> = template.try_into();
-        assert_matches!(result, Err(PstConstructionError::InvalidAnnotation(e)) => {
-            assert!(e.to_string().contains("invalid key"), "got: {e}");
-        });
+        for key in ["not valid!!", "ann0 ", " ann0", "ann0 // c"] {
+            let template = Template::new(
+                "p0",
+                Effect::Permit,
+                PrincipalConstraint::Any,
+                ActionConstraint::Any,
+                ResourceConstraint::Any,
+            )
+            .with_annotations(BTreeMap::from([(key.to_string(), SmolStr::new("v"))]));
+            let result: Result<ast::Template, _> = template.try_into();
+            assert_matches!(result, Err(PstConstructionError::InvalidAnnotation(e)) => {
+                assert!(e.to_string().contains("invalid key"), "got: {e}");
+            });
+        }
     }
 }
 

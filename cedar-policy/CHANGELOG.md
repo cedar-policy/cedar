@@ -14,6 +14,12 @@ Starting with version 3.2.4, changes marked with a star (*) are _language breaki
 
 Cedar Language Version: TBD
 
+### Fixed
+
+- Converting a PST policy or template (`Policy::from_pst`, `Template::from_pst`, `PolicySet::from_pst`) now returns
+  an `InvalidAnnotation` error for an annotation key that is not in normalized form, such as `"ann0 "` or
+  `"ann0 // c"`, instead of silently renaming it to `ann0`.
+
 ## [4.16.0] - 2026-12-16
 
 Cedar Language Version: 4.7
