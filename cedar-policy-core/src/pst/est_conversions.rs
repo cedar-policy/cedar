@@ -23,6 +23,7 @@ use super::{
 use crate::ast;
 use crate::entities;
 use crate::est;
+use crate::from_normalized_str::FromNormalizedStr;
 use crate::pst::err::error_body;
 use itertools::Itertools;
 use std::str::FromStr;
@@ -248,7 +249,7 @@ impl TryFrom<Template> for est::Policy {
             } else {
                 Some(ast::Annotation { val, loc: None })
             };
-            let id = k.parse::<ast::AnyId>().map_err(|p| {
+            let id = ast::AnyId::from_normalized_str(&k).map_err(|p| {
                 PstConstructionError::InvalidAnnotation(error_body::InvalidAnnotationError::new(
                     format!("invalid key: {p}"),
                 ))
@@ -1261,21 +1262,18 @@ mod tests {
 
     #[test]
     fn test_pst_to_est_annotation_invalid_key() {
-        let mut annotations = BTreeMap::new();
-        annotations.insert("not valid!!".to_string(), SmolStr::new("v"));
-        let policy = Template::new(
-            "p0",
-            Effect::Permit,
-            PrincipalConstraint::Any,
-            ActionConstraint::Any,
-            ResourceConstraint::Any,
-        )
-        .with_annotations(annotations);
-        let result: Result<est::Policy, PstConstructionError> = policy.try_into();
-        assert!(matches!(
-            result,
-            Err(PstConstructionError::InvalidAnnotation(..))
-        ));
+        for key in ["not valid!!", "ann0 ", " ann0", "ann0 // c"] {
+            let policy = Template::new(
+                "p0",
+                Effect::Permit,
+                PrincipalConstraint::Any,
+                ActionConstraint::Any,
+                ResourceConstraint::Any,
+            )
+            .with_annotations(BTreeMap::from([(key.to_string(), SmolStr::new("v"))]));
+            let result: Result<est::Policy, PstConstructionError> = policy.try_into();
+            assert_matches!(result, Err(PstConstructionError::InvalidAnnotation(..)));
+        }
     }
 
     #[test]

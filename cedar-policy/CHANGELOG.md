@@ -16,6 +16,9 @@ Cedar Language Version: TBD
 
 ### Fixed
 
+- Converting a PST policy or template (`Policy::from_pst`, `Template::from_pst`, `PolicySet::from_pst`) now returns
+  an `InvalidAnnotation` error for an annotation key that is not in normalized form, such as `"ann0 "` or
+  `"ann0 // c"`, instead of silently renaming it to `ann0`.
 - The JSON schema format now accepts `{"type": "EntityOrCommon"}` with no `name` as a reference to a common
   type named `EntityOrCommon`. Converting a Cedar schema with `context: EntityOrCommon` to JSON can
   now be parsed back.
