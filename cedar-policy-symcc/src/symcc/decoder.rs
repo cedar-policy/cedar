@@ -31,7 +31,7 @@ use crate::symcc::env::SymEntityData;
 use crate::symcc::extension_types::ipaddr::{
     CIDRv4, CIDRv6, IPv4Addr, IPv4Prefix, IPv6Addr, IPv6Prefix,
 };
-use crate::symcc::type_abbrevs::{ExtType, Width, SIXTY_FOUR};
+use crate::symcc::type_abbrevs::{ExtType, Nat, Width, SIXTY_FOUR};
 use crate::SymEnv;
 
 use super::bitvec::BitVec;
@@ -627,15 +627,32 @@ impl SExpr {
             {
                 #[expect(clippy::string_slice, reason = "starts_with guarantees len >= 2")]
                 let val_str = &bv_val[2..];
-                let val: u128 = val_str.parse().map_err(DecodeError::ParseIntError)?;
+                // As in the Lean model, `N` is read with `String.toNat?`: one or
+                // more ASCII digits, optionally separated by single `_`s, with no
+                // sign and no upper bound.
+                if val_str.starts_with('+') {
+                    // `String.toNat?` rejects a sign, but Rust's integer parsers accept a
+                    // leading `+` (so for `+5` there is no `ParseIntError` to report); a
+                    // signed `N` is therefore reported as an unknown literal.
+                    return Err(DecodeError::UnknownLiteral(self.clone()));
+                }
+                let val = match val_str.parse::<u128>() {
+                    Ok(val) => Nat::from(val),
+                    // `String.toNat?` also accepts values above `u128::MAX` and single
+                    // `_` separators between digits.
+                    Err(_) if is_lean_nat(val_str) => val_str
+                        .bytes()
+                        .filter(|b| *b != b'_')
+                        .fold(Nat::ZERO, |n, b| n * 10u8 + (b - b'0')),
+                    Err(e) => return Err(DecodeError::ParseIntError(e)),
+                };
                 let width = u32::try_from(*w).map_err(|_| DecodeError::IntegerOverflow)?;
                 let width = Width::new(width).ok_or(DecodeError::ZeroWidthBitVec)?;
-                // Check that `val` fits in declared width. If width is at least 128,
-                // then all 128 bit vals must fit.
-                if width.get() < 128 && val >= (1u128 << width.get()) {
+                // Check that `val` fits in the declared width, i.e., `val < 2^width`.
+                if val.bits() > u64::from(width.get()) {
                     return Err(DecodeError::IntegerOverflow);
                 }
-                Ok(Term::Prim(TermPrim::Bitvec(BitVec::of_u128(width, val))))
+                Ok(Term::Prim(TermPrim::Bitvec(BitVec::of_nat(width, val))))
             }
 
             // Entity UID or record
@@ -941,10 +958,34 @@ pub fn decode_model<'a>(
     model_sexpr.decode_model(env, id_maps)
 }
 
+/// Mirrors Lean's `String.isNat`: one or more ASCII digits, optionally
+/// separated by single `_`s (no leading, trailing or repeated `_`).
+fn is_lean_nat(s: &str) -> bool {
+    let mut last_was_digit = false;
+    for b in s.bytes() {
+        if b == b'_' {
+            if !last_was_digit {
+                return false;
+            }
+            last_was_digit = false;
+        } else if b.is_ascii_digit() {
+            last_was_digit = true;
+        } else {
+            return false;
+        }
+    }
+    last_was_digit
+}
+
 #[cfg(test)]
 mod test_decode {
     use crate::symcc::arc_ord::ArcOrd;
-    use std::{collections::BTreeMap, num::NonZeroU32, str::FromStr, sync::LazyLock};
+    use std::{
+        collections::BTreeMap,
+        num::{IntErrorKind, NonZeroU32},
+        str::FromStr,
+        sync::LazyLock,
+    };
 
     use cedar_policy::{EntityId, EntityTypeName, EntityUid, RequestEnv, Schema};
     use smol_str::SmolStr;
@@ -958,6 +999,7 @@ mod test_decode {
         symcc::decoder::{sexpr::parse_sexpr, DecodeError, IdMaps},
         term::{TermPrim, TermVar},
         term_type::TermType,
+        type_abbrevs::Nat,
         SymEnv,
     };
 
@@ -1105,6 +1147,115 @@ mod test_decode {
                 .decode_literal(&id_maps),
             Err(DecodeError::IntegerOverflow)
         );
+    }
+
+    // `(_ bvN W)` is decoded as in the Lean model (`SExpr.decodeLitConstruct`):
+    // `N` is read with `String.toNat?` (unbounded, ASCII digits with optional
+    // single `_` separators, no sign) and must be below `2^W`.
+
+    fn decode_indexed_bv(s: &str) -> Result<Term, DecodeError> {
+        let id_maps = IdMaps {
+            types: BTreeMap::new(),
+            vars: BTreeMap::new(),
+            uufs: BTreeMap::new(),
+            enums: BTreeMap::new(),
+        };
+        parse_sexpr(s.as_bytes()).unwrap().decode_literal(&id_maps)
+    }
+
+    fn bv_term(w: u32, v: Nat) -> Term {
+        Term::Prim(TermPrim::Bitvec(BitVec::of_nat(
+            NonZeroU32::new(w).unwrap(),
+            v,
+        )))
+    }
+
+    fn two_pow(n: u32) -> Nat {
+        Nat::from(1u8) << n
+    }
+
+    #[test]
+    fn decode_indexed_bv_unbounded_value() {
+        // Values of 2^128 and above are accepted when they fit the width.
+        assert_eq!(
+            decode_indexed_bv(&format!("(_ bv{} 129)", two_pow(128))).unwrap(),
+            bv_term(129, two_pow(128))
+        );
+        assert_eq!(
+            decode_indexed_bv(&format!("(_ bv{} 256)", two_pow(256) - 1u8)).unwrap(),
+            bv_term(256, two_pow(256) - 1u8)
+        );
+        // The largest 128-bit value is still accepted.
+        assert_eq!(
+            decode_indexed_bv(&format!("(_ bv{} 128)", u128::MAX)).unwrap(),
+            bv_term(128, Nat::from(u128::MAX))
+        );
+        assert_eq!(
+            decode_indexed_bv("(_ bv7 3)").unwrap(),
+            bv_term(3, Nat::from(7u8))
+        );
+        // Values that do not fit the width are rejected, at every width.
+        for (val, w) in [
+            (two_pow(128), 128),
+            (two_pow(200), 200),
+            (Nat::from(8u8), 3),
+        ] {
+            assert_matches!(
+                decode_indexed_bv(&format!("(_ bv{val} {w})")),
+                Err(DecodeError::IntegerOverflow)
+            );
+        }
+    }
+
+    #[test]
+    fn decode_indexed_bv_digit_separators() {
+        // `String.toNat?` accepts single `_` separators between digits.
+        assert_eq!(
+            decode_indexed_bv("(_ bv1_000 16)").unwrap(),
+            bv_term(16, Nat::from(1000u16))
+        );
+        assert_eq!(
+            decode_indexed_bv("(_ bv0_0 1)").unwrap(),
+            bv_term(1, Nat::from(0u8))
+        );
+    }
+
+    #[test]
+    fn decode_indexed_bv_malformed_value() {
+        // `String.toNat?` rejects a sign. Rust's integer parsers accept a leading
+        // `+`, so there is no `ParseIntError` for it and it is an unknown literal.
+        for signed in ["(_ bv+5 8)", "(_ bv+0 8)", "(_ bv+ 8)", "(_ bv+1_0 8)"] {
+            assert_matches!(
+                decode_indexed_bv(signed),
+                Err(DecodeError::UnknownLiteral(_)),
+                "{signed}"
+            );
+        }
+        // An empty value is the `ParseIntError` std reports for an empty string.
+        assert_matches!(
+            decode_indexed_bv("(_ bv 8)"),
+            Err(DecodeError::ParseIntError(e)) => {
+                assert_eq!(e.kind(), &IntErrorKind::Empty);
+            }
+        );
+        // Non-digits and misplaced separators get the `ParseIntError` std reports
+        // for them, here (short values) an invalid digit.
+        for malformed in [
+            "(_ bv1a 8)",
+            "(_ bv_1 8)",
+            "(_ bv1__0 8)",
+            "(_ bv1_ 8)",
+            "(_ bv_ 8)",
+            "(_ bv-1 8)",
+        ] {
+            assert_matches!(
+                decode_indexed_bv(malformed),
+                Err(DecodeError::ParseIntError(e)) => {
+                    assert_eq!(e.kind(), &IntErrorKind::InvalidDigit, "{malformed}");
+                },
+                "{malformed}"
+            );
+        }
     }
 
     /// Z3 includes `define-fun` entries in its model for intermediate terms
