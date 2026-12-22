@@ -14,6 +14,12 @@ Starting with version 3.2.4, changes marked with a star (*) are _language breaki
 
 Cedar Language Version: TBD
 
+### Fixed
+
+- Displaying a policy parsed from JSON no longer panics when the policy contains an `__extn` value escape that
+  calls a method-style extension function with no arguments, such as
+  `{"Value": {"__extn": {"fn": "isIpv4", "args": []}}}`.
+
 ## [4.16.0] - 2026-12-16
 
 Cedar Language Version: 4.7
