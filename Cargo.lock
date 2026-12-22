@@ -380,6 +380,7 @@ dependencies = [
  "prost",
  "prost-build",
  "ref-cast",
+ "rstest 0.28.0",
  "semver",
  "serde",
  "serde_json",
@@ -407,7 +408,7 @@ dependencies = [
  "miette",
  "owo-colors",
  "predicates",
- "rstest",
+ "rstest 0.29.1",
  "semver",
  "serde",
  "serde_json",
@@ -434,7 +435,7 @@ dependencies = [
  "nonempty",
  "ref-cast",
  "regex",
- "rstest",
+ "rstest 0.29.1",
  "rustc-literal-escaper",
  "serde",
  "serde-wasm-bindgen",
@@ -478,7 +479,7 @@ dependencies = [
  "num-bigint",
  "num-traits",
  "ref-cast",
- "rstest",
+ "rstest 0.29.1",
  "smol_str",
  "thiserror",
  "tokio",
@@ -492,7 +493,7 @@ dependencies = [
  "cedar-policy-cli",
  "escargot",
  "miette",
- "rstest",
+ "rstest 0.29.1",
  "serde",
  "serde_json",
  "smol_str",
@@ -2424,13 +2425,42 @@ dependencies = [
 
 [[package]]
 name = "rstest"
+version = "0.28.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b376e512f30a7686a8dbc6aeaace99b3ade1c26c1c63473473a817ade226dafc"
+dependencies = [
+ "futures-timer",
+ "futures-util",
+ "rstest_macros 0.28.0",
+]
+
+[[package]]
+name = "rstest"
 version = "0.29.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ddccc32d6bd1be19116efd2c550447d9bfc8f1751afa298ca10b97cf843dbcc7"
 dependencies = [
  "futures-timer",
  "futures-util",
- "rstest_macros",
+ "rstest_macros 0.29.1",
+]
+
+[[package]]
+name = "rstest_macros"
+version = "0.28.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "88512dbfb5b73a0dfa38aef7bc73b5657035fce477b923faf12d332dd83051ea"
+dependencies = [
+ "cfg-if",
+ "glob",
+ "proc-macro-crate",
+ "proc-macro2",
+ "quote",
+ "regex",
+ "relative-path",
+ "rustc_version",
+ "syn 2.0.119",
+ "unicode-ident",
 ]
 
 [[package]]
