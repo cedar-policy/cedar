@@ -71,6 +71,7 @@ impl<'a> JsonTypeWriter<'a> {
         }
     }
 
+    /// Returns the next name `SharedType<n>` that no declaration uses.
     fn fresh_name(&mut self) -> json_schema::CommonTypeId {
         loop {
             let name = format!("SharedType{}", self.next_name);
@@ -81,6 +82,7 @@ impl<'a> JsonTypeWriter<'a> {
         }
     }
 
+    /// Converts `ty`, writing the shared records inside it as common types.
     fn write_type(&mut self, ty: &'a Type) -> Result<json_schema::Type<RawName>, String> {
         let mk_type = |variant| {
             Ok(json_schema::Type::Type {
@@ -124,7 +126,9 @@ impl<'a> JsonTypeWriter<'a> {
         }
     }
 
-    /// A shared record is written as a reference, others in place.
+    /// Converts a record type: a reference to a common type if the record is
+    /// shared, otherwise the record in place. The common type is defined on
+    /// the first use.
     fn write_record_type(
         &mut self,
         attrs: &'a Attributes,
@@ -162,6 +166,7 @@ impl<'a> JsonTypeWriter<'a> {
         })
     }
 
+    /// Converts the attributes of a record in place.
     fn write_record(
         &mut self,
         attrs: &'a Attributes,
@@ -215,7 +220,7 @@ impl ValidatorSchema {
         let mut entity_ancestors = self.entity_ancestors();
         // Sorted, so that the generated names are deterministic.
         for (entity_type, validator_entity_type) in
-            self.entity_types.iter().sorted_by(|a, b| a.0.cmp(b.0))
+            self.entity_types.iter().sorted_by_key(|(ety, _)| *ety)
         {
             if let Some(ancestors) = entity_ancestors.remove(entity_type) {
                 let namespace = entity_type.as_ref().as_ref().path.clone();
@@ -230,7 +235,7 @@ impl ValidatorSchema {
         }
 
         for (action_uid, validator_action_id) in
-            self.action_ids.iter().sorted_by(|a, b| a.0.cmp(b.0))
+            self.action_ids.iter().sorted_by_key(|(uid, _)| *uid)
         {
             if let Some(action) = self.actions.get(action_uid) {
                 let namespace = action_uid.entity_type().as_ref().as_ref().path.clone();
