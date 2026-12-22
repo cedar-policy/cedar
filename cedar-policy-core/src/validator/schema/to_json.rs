@@ -29,9 +29,9 @@ use itertools::Itertools;
 use smol_str::{SmolStr, ToSmolStr};
 
 /// Writes the shared records of a schema (see [`SharedRecords`]) once, as
-/// common types `SharedType0`, `SharedType1`, ... in the empty namespace. The
-/// names skip every name component of the schema, so an unqualified reference
-/// from any namespace resolves to them.
+/// common types `_S0`, `_S1`, ... in the empty namespace. The
+/// generated names are new (see [`Self::fresh_name`]), so an unqualified
+/// reference to one from any namespace resolves to the generated common type.
 struct JsonTypeWriter<'a> {
     shared: SharedRecords<'a>,
     /// The Cedar syntax can't refer to a common type in an entity shape.
@@ -71,10 +71,12 @@ impl<'a> JsonTypeWriter<'a> {
         }
     }
 
-    /// Returns the next name `SharedType<n>` that no declaration uses.
+    /// Returns the next name `_S<n>` that is not a namespace component
+    /// or an entity basename in the schema. Otherwise a namespace that declares
+    /// such an entity would shadow the common type for references inside it.
     fn fresh_name(&mut self) -> json_schema::CommonTypeId {
         loop {
-            let name = format!("SharedType{}", self.next_name);
+            let name = format!("_S{}", self.next_name);
             self.next_name += 1;
             if !self.taken.contains(name.as_str()) {
                 return json_schema::CommonTypeId::unchecked(UnreservedId(Id::new_unchecked(name)));
@@ -202,7 +204,7 @@ impl ValidatorSchema {
     /// hierarchy for each entity type and action.
     ///
     /// A record type used at two or more places is written once, as a common
-    /// type `SharedType0`, `SharedType1`, ... in the empty namespace. Two
+    /// type `_S0`, `_S1`, ... in the empty namespace. Two
     /// outputs therefore can't be passed together to
     /// [`ValidatorSchema::from_schema_fragments`], which rejects the duplicate
     /// common types; linking them is fine.
@@ -532,14 +534,14 @@ mod tests {
     fn generated_names_avoid_declared_names() {
         let schema = parse(&shared_schema_src(
             1,
-            "entity SharedType0; namespace SharedType1 { entity F; }",
+            "entity _S0; namespace _S1 { entity F; }",
         ));
         let names: Vec<String> = schema.to_json_schema().unwrap().0[&None]
             .common_types
             .keys()
             .map(|id| id.as_ref().to_string())
             .collect();
-        assert_eq!(names, ["SharedType2", "SharedType3"]);
+        assert_eq!(names, ["_S2", "_S3"]);
         assert_roundtrips(&schema);
     }
 
