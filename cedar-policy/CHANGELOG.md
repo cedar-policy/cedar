@@ -14,6 +14,12 @@ Starting with version 3.2.4, changes marked with a star (*) are _language breaki
 
 Cedar Language Version: TBD
 
+### Changed
+
+- The JSON schema returned by `ffi::link_schemas` writes record types shared more than once as a generated common
+  type in the empty namespace. Two such outputs can't be combined with `Schema::from_schema_fragments`, which
+  rejects the duplicate common types.
+
 ### Fixed
 
 - The JSON schema format now accepts `{"type": "EntityOrCommon"}` with no `name` as a reference to a common
