@@ -59,7 +59,7 @@ use cedar_policy_core::evaluator::Evaluator;
 #[cfg(feature = "partial-eval")]
 use cedar_policy_core::evaluator::RestrictedEvaluator;
 use cedar_policy_core::extensions::Extensions;
-use cedar_policy_core::parser;
+use cedar_policy_core::parser::{self, Loc};
 pub use cedar_policy_core::pst;
 use cedar_policy_core::FromNormalizedStr;
 use itertools::{Either, Itertools};
@@ -2649,28 +2649,27 @@ impl PolicySet {
     }
 
     fn from_str_impl(policies: &str, depth_limit: Option<usize>) -> Result<Self, ParseErrors> {
-        let (texts, pset) =
-            parser::parse_policyset_and_also_return_policy_text(policies, depth_limit)?;
-        #[expect(clippy::expect_used, reason = "By the invariant on `parse_policyset_and_also_return_policy_text(policies)`, every `PolicyId` in `pset.policies()` occurs as a key in `text`.")]
-        let policies = pset.policies().map(|p|
-            (
-                PolicyId::new(p.id().clone()),
-                Policy { lossless: LosslessPolicy::policy_or_template_text(*texts.get(p.id()).expect("internal invariant violation: policy id exists in asts but not texts")), ast: p.clone() }
-            )
-        ).collect();
-        #[expect(
-            clippy::expect_used,
-            reason = "By the invariant on `parse_policyset_and_also_return_policy_text(policies)`, every `PolicyId` in `pset.templates()` also occurs as a key in `text`."
-        )]
+        let pset = parser::parse_policyset_with_depth_limit(policies, depth_limit)?;
+        // The AST retains each statement's CST location in the shared input.
+        let policies = pset
+            .policies()
+            .map(|p| {
+                (
+                    PolicyId::new(p.id().clone()),
+                    Policy {
+                        lossless: LosslessPolicy::from_span(p.loc()),
+                        ast: p.clone(),
+                    },
+                )
+            })
+            .collect();
         let templates = pset
             .templates()
             .map(|t| {
                 (
                     PolicyId::new(t.id().clone()),
                     Template {
-                        lossless: LosslessTemplate::from_text(*texts.get(t.id()).expect(
-                            "internal invariant violation: template id exists in asts but not ests",
-                        )),
+                        lossless: LosslessTemplate::from_span(t.loc()),
                         ast: t.clone(),
                     },
                 )
@@ -2969,7 +2968,7 @@ impl PolicySet {
             .map(|(id, template)| {
                 template
                     .lossless
-                    .est(|| template.ast.clone().into())
+                    .est(&template.ast)
                     .map(|est| (id.into(), est))
             })
             .collect::<Result<LinkedHashMap<_, _>, _>>()?;
@@ -3084,6 +3083,8 @@ impl PolicySet {
     /// Merges this `PolicySet` with another `PolicySet`.
     /// This `PolicySet` is modified while the other `PolicySet`
     /// remains unchanged.
+    /// Equal policies and templates with the same id keep their original
+    /// source text and positions in this set.
     ///
     /// The flag `rename_duplicates` controls the expected behavior
     /// when a `PolicyId` in this and the other `PolicySet` conflict.
@@ -3360,11 +3361,9 @@ impl PolicySet {
             });
         };
 
-        let linked_ast = self.ast.link(
-            template_id.into(),
-            new_id.clone().into(),
-            unwrapped_vals.clone(),
-        )?;
+        let linked_ast =
+            self.ast
+                .link(template_id.into(), new_id.clone().into(), unwrapped_vals)?;
 
         #[expect(
             clippy::expect_used,
@@ -3375,7 +3374,7 @@ impl PolicySet {
             .clone()
             .link(
                 new_id.clone().into(),
-                unwrapped_vals.iter().map(|(k, v)| (*k, v)),
+                linked_ast.env().iter().map(|(k, v)| (*k, v)),
             )
             // The only error case for `lossless.link()` is a template with
             // slots which are not filled by the provided values. `ast.link()`
@@ -3434,7 +3433,7 @@ impl std::fmt::Display for PolicySet {
         // prefer to display the lossless format
         let mut policies = self.policies().peekable();
         while let Some(policy) = policies.next() {
-            policy.lossless.fmt(|| policy.ast.clone().into(), f)?;
+            policy.lossless.fmt(&policy.ast, f)?;
             if policies.peek().is_some() {
                 writeln!(f)?;
             }
@@ -3491,7 +3490,7 @@ fn is_static_or_link(
         }
         None => policy
             .lossless
-            .est(|| policy.ast.clone().into())
+            .est(&policy.ast)
             .map(|est| Either::Left((id.into(), est))),
     }
 }
@@ -3698,11 +3697,7 @@ impl Template {
 
     /// Get the PST representation of this template.
     pub fn to_pst(&self) -> Result<pst::Template, pst::PstConstructionError> {
-        Self::pst_with_id(
-            self.ast.id().clone(),
-            self.lossless
-                .pst(|| pst::Template::try_from(self.ast.clone())),
-        )
+        Self::pst_with_id(self.ast.id().clone(), self.lossless.pst(&self.ast))
     }
 
     /// Get an owned PST representation of this template.
@@ -3710,11 +3705,7 @@ impl Template {
     /// is not a valid Cedar template.
     pub fn try_into_pst(self) -> Result<pst::Template, pst::PstConstructionError> {
         let id = self.ast.id().clone();
-        Self::pst_with_id(
-            id,
-            self.lossless
-                .try_into_pst(|| pst::Template::try_from(self.ast)),
-        )
+        Self::pst_with_id(id, self.lossless.try_into_pst(self.ast))
     }
 
     /// Replace the representation-specific ID with the authoritative AST ID.
@@ -3750,10 +3741,8 @@ impl Template {
         depth_limit: Option<usize>,
     ) -> Result<Self, ParseErrors> {
         let ast = parser::parse_template_with_depth_limit(id.map(Into::into), src, depth_limit)?;
-        Ok(Self {
-            ast,
-            lossless: LosslessTemplate::from_text(Some(src)),
-        })
+        let lossless = LosslessTemplate::Text(LosslessText::standalone(ast.loc(), src));
+        Ok(Self { ast, lossless })
     }
 
     /// Get the `PolicyId` of this `Template`
@@ -3938,7 +3927,7 @@ impl Template {
 
     /// Get the JSON representation of this `Template`.
     pub fn to_json(&self) -> Result<serde_json::Value, PolicyToJsonError> {
-        let est = self.lossless.est(|| self.ast.clone().into())?;
+        let est = self.lossless.est(&self.ast)?;
         serde_json::to_value(est).map_err(Into::into)
     }
 
@@ -3961,7 +3950,7 @@ impl Template {
             LosslessTemplate::Empty | LosslessTemplate::Est(_) | LosslessTemplate::Pst(_) => {
                 self.ast.to_string()
             }
-            LosslessTemplate::Text(text) => text.clone(),
+            LosslessTemplate::Text(text) => text.get(self.ast.loc()).to_owned(),
         }
     }
 
@@ -3972,7 +3961,7 @@ impl Template {
             LosslessTemplate::Empty | LosslessTemplate::Est(_) | LosslessTemplate::Pst(_) => {
                 has_cedar_syntax(&self.ast).then(|| self.ast.to_string())
             }
-            LosslessTemplate::Text(text) => Some(text.clone()),
+            LosslessTemplate::Text(text) => Some(text.get(self.ast.loc()).to_owned()),
         }
     }
 
@@ -3988,7 +3977,7 @@ impl Template {
 impl std::fmt::Display for Template {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // prefer to display the lossless format
-        self.lossless.fmt(|| self.ast.clone().into(), f)
+        self.lossless.fmt(&self.ast, f)
     }
 }
 
@@ -4347,10 +4336,8 @@ impl Policy {
         let static_ast =
             parser::parse_policy_with_depth_limit(id.map(Into::into), policy_src, depth_limit)?;
         let (_, ast) = ast::Template::link_static_policy(static_ast);
-        Ok(Self {
-            ast,
-            lossless: LosslessPolicy::policy_or_template_text(Some(policy_src)),
-        })
+        let lossless = LosslessPolicy::Text(LosslessText::standalone(ast.loc(), policy_src));
+        Ok(Self { ast, lossless })
     }
 
     /// Create a `Policy` from its JSON representation.
@@ -4462,7 +4449,7 @@ impl Policy {
         )]
         let cloned_est = self
             .lossless
-            .est(|| self.ast.clone().into())
+            .est(&self.ast)
             .expect("Internal error, failed to construct est.");
 
         let mapping = mapping.into_iter().map(|(k, v)| (k.0, v.0)).collect();
@@ -4535,7 +4522,7 @@ impl Policy {
     /// assert_eq!(json, Policy::from_json(None, json.clone()).unwrap().to_json().unwrap());
     /// ```
     pub fn to_json(&self) -> Result<serde_json::Value, PolicyToJsonError> {
-        let est = self.lossless.est(|| self.ast.clone().into())?;
+        let est = self.lossless.est(&self.ast)?;
         serde_json::to_value(est).map_err(Into::into)
     }
 
@@ -4564,34 +4551,24 @@ impl Policy {
             LosslessPolicy::Empty | LosslessPolicy::Est(_) | LosslessPolicy::Pst(_) => {
                 has_cedar_syntax(self.ast.template()).then(|| self.ast.to_string())
             }
-            LosslessPolicy::Text { text, slots } => {
-                if slots.is_empty() {
-                    Some(text.clone())
-                } else {
-                    None
-                }
-            }
+            LosslessPolicy::Text(text) => self
+                .ast
+                .env()
+                .is_empty()
+                .then(|| text.get(self.ast.loc()).to_owned()),
         }
     }
 
     /// Get the PST representation of this policy.
     pub fn to_pst(&self) -> Result<pst::Policy, pst::PstConstructionError> {
-        Self::pst_with_id(
-            self.ast.id().clone(),
-            self.lossless
-                .pst(|| pst::Policy::try_from(self.ast.clone())),
-        )
+        Self::pst_with_id(self.ast.id().clone(), self.lossless.pst(&self.ast))
     }
 
     /// Get an owned PST representation of this policy. May return an error when the policy
     /// has been constructed from a different representation that is not a valid Cedar policy.
     pub fn try_into_pst(self) -> Result<pst::Policy, pst::PstConstructionError> {
         let id = self.ast.id().clone();
-        Self::pst_with_id(
-            id,
-            self.lossless
-                .try_into_pst(|| pst::Policy::try_from(self.ast)),
-        )
+        Self::pst_with_id(id, self.lossless.try_into_pst(self.ast))
     }
 
     /// Replace the representation-specific ID with the authoritative AST ID.
@@ -4644,7 +4621,7 @@ impl Policy {
 impl std::fmt::Display for Policy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // prefer to display the lossless format
-        self.lossless.fmt(|| self.ast.clone().into(), f)
+        self.lossless.fmt(&self.ast, f)
     }
 }
 
@@ -4685,13 +4662,13 @@ pub(crate) enum LosslessTemplate {
     /// PST representation
     Pst(pst::Template),
     /// Text representation (templates never carry slot values)
-    Text(String),
+    Text(LosslessText),
 }
 
 impl LosslessTemplate {
-    /// Create a new `LosslessTemplate` from the text of a template.
-    fn from_text(text: Option<impl Into<String>>) -> Self {
-        text.map_or(Self::Empty, |text| Self::Text(text.into()))
+    /// Create a new `LosslessTemplate` from a template's source span.
+    fn from_span(loc: Option<&Loc>) -> Self {
+        LosslessText::from_span(loc).map_or(Self::Empty, Self::Text)
     }
 
     /// Clone this `LosslessTemplate` with a new policy ID.
@@ -4708,43 +4685,35 @@ impl LosslessTemplate {
     }
 
     /// Get the EST representation of this template.
-    fn est(
-        &self,
-        fallback_est: impl FnOnce() -> est::Policy,
-    ) -> Result<est::Policy, PolicyToJsonError> {
+    fn est(&self, ast: &ast::Template) -> Result<est::Policy, PolicyToJsonError> {
         match self {
-            Self::Empty => Ok(fallback_est()),
+            Self::Empty => Ok(ast.clone().into()),
             Self::Est(est) => Ok(est.clone()),
             Self::Pst(pst) => Ok(pst.clone().try_into()?),
-            Self::Text(text) => {
-                Ok(parser::parse_policy_or_template_to_est(text).map_err(ParseErrors::from)?)
-            }
+            Self::Text(text) => Ok(parser::parse_policy_or_template_to_est(text.get(ast.loc()))
+                .map_err(ParseErrors::from)?),
         }
     }
 
     /// Get the PST representation of this template.
-    fn pst(
-        &self,
-        fallback_pst: impl FnOnce() -> Result<pst::Template, pst::PstConstructionError>,
-    ) -> Result<pst::Template, pst::PstConstructionError> {
+    fn pst(&self, ast: &ast::Template) -> Result<pst::Template, pst::PstConstructionError> {
         match self {
-            Self::Empty => fallback_pst(),
+            Self::Empty => pst::Template::try_from(ast.clone()),
             Self::Est(est) => Ok(est.clone().try_into()?),
             Self::Pst(pst) => Ok(pst.clone()),
-            Self::Text(text) => Ok(parser::parse_policy_or_template_to_est(text)?.try_into()?),
+            Self::Text(text) => {
+                Ok(parser::parse_policy_or_template_to_est(text.get(ast.loc()))?.try_into()?)
+            }
         }
     }
 
     /// Get an owned PST representation of this template.
-    fn try_into_pst(
-        self,
-        fallback_pst: impl FnOnce() -> Result<pst::Template, pst::PstConstructionError>,
-    ) -> Result<pst::Template, pst::PstConstructionError> {
+    fn try_into_pst(self, ast: ast::Template) -> Result<pst::Template, pst::PstConstructionError> {
         match self {
-            Self::Empty => fallback_pst(),
+            Self::Empty => pst::Template::try_from(ast),
             Self::Est(est) => Ok(est.try_into()?),
             Self::Pst(pst) => Ok(pst),
-            Self::Text(text) => Ok(parser::parse_policy_or_template_to_est(&text)?.try_into()?),
+            Self::Text(_) => self.pst(&ast),
         }
     }
 
@@ -4772,26 +4741,59 @@ impl LosslessTemplate {
                     .map_err(est::LinkingError::from)?;
                 Ok(LosslessPolicy::Pst(pst::Policy::Linked(pst_policy)))
             }
-            Self::Text(text) => {
-                let slots = vals.into_iter().map(|(k, v)| (k, v.clone())).collect();
-                Ok(LosslessPolicy::Text { text, slots })
-            }
+            Self::Text(text) => Ok(LosslessPolicy::Text(text)),
         }
     }
 
-    fn fmt(
-        &self,
-        fallback_est: impl FnOnce() -> est::Policy,
-        f: &mut std::fmt::Formatter<'_>,
-    ) -> std::fmt::Result {
+    fn fmt(&self, ast: &ast::Template, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Empty => match self.est(fallback_est) {
+            Self::Empty => match self.est(ast) {
                 Ok(est) => write!(f, "{est}"),
                 Err(e) => write!(f, "<invalid policy: {e}>"),
             },
             Self::Pst(pst) => write!(f, "{pst}"), // PST -> EST conversion in display
             Self::Est(est) => write!(f, "{est}"),
-            Self::Text(text) => write!(f, "{text}"),
+            Self::Text(text) => write!(f, "{}", text.get(ast.loc())),
+        }
+    }
+}
+
+/// Source text for a policy or template, including the template of a link.
+#[derive(Debug, Clone)]
+pub(crate) enum LosslessText {
+    // INVARIANT: The associated AST location retains the complete original input
+    // for the statement, including any surrounding comments and whitespace.
+    Original,
+    // INVARIANT: The associated AST location identifies the original statement
+    // within a policy set and has a valid snippet.
+    Span,
+    /// Fallback when the AST cannot supply the original text.
+    Shared(Arc<str>),
+}
+
+impl LosslessText {
+    fn standalone(loc: Option<&Loc>, src: &str) -> Self {
+        match loc {
+            Some(_) => Self::Original,
+            None => Self::Shared(src.into()),
+        }
+    }
+
+    fn from_span(loc: Option<&Loc>) -> Option<Self> {
+        loc.and_then(Loc::snippet).map(|_| Self::Span)
+    }
+
+    #[expect(
+        clippy::expect_used,
+        reason = "constructors check the source location and renaming, merging and linking preserve it"
+    )]
+    fn get<'a>(&'a self, loc: Option<&'a Loc>) -> &'a str {
+        match self {
+            Self::Original => &loc.expect("standalone statement has a source location").src,
+            Self::Span => loc
+                .and_then(Loc::snippet)
+                .expect("statement has a valid source span"),
+            Self::Shared(text) => text,
         }
     }
 }
@@ -4807,22 +4809,13 @@ pub(crate) enum LosslessPolicy {
     /// PST representation
     Pst(pst::Policy),
     /// Text representation
-    Text {
-        /// actual policy text
-        text: String,
-        /// For linked policies, map of slot to UID. Static policies have an
-        /// empty map here.
-        slots: HashMap<ast::SlotId, ast::EntityUID>,
-    },
+    Text(LosslessText),
 }
 
 impl LosslessPolicy {
-    /// Create a new `LosslessPolicy` from the text of a policy.
-    fn policy_or_template_text(text: Option<impl Into<String>>) -> Self {
-        text.map_or(Self::Empty, |text| Self::Text {
-            text: text.into(),
-            slots: HashMap::new(),
-        })
+    /// Create a new `LosslessPolicy` from a policy's source span.
+    fn from_span(loc: Option<&Loc>) -> Self {
+        LosslessText::from_span(loc).map_or(Self::Empty, Self::Text)
     }
 
     /// Clone this `LosslessPolicy` with a new policy ID.
@@ -4835,12 +4828,9 @@ impl LosslessPolicy {
     }
 
     /// Get the EST representation of this policy.
-    fn est(
-        &self,
-        fallback_est: impl FnOnce() -> est::Policy,
-    ) -> Result<est::Policy, PolicyToJsonError> {
+    fn est(&self, ast: &ast::Policy) -> Result<est::Policy, PolicyToJsonError> {
         match self {
-            Self::Empty => Ok(fallback_est()),
+            Self::Empty => Ok(ast.clone().into()),
             Self::Est(est) => Ok(est.clone()),
             Self::Pst(pst) => {
                 // Convert the effective body (with slots resolved for linked policies) to EST
@@ -4853,9 +4843,10 @@ impl LosslessPolicy {
                     }
                 }
             }
-            Self::Text { text, slots } => {
-                let est =
-                    parser::parse_policy_or_template_to_est(text).map_err(ParseErrors::from)?;
+            Self::Text(text) => {
+                let slots = ast.env();
+                let est = parser::parse_policy_or_template_to_est(text.get(ast.loc()))
+                    .map_err(ParseErrors::from)?;
                 if slots.is_empty() {
                     Ok(est)
                 } else {
@@ -4867,20 +4858,18 @@ impl LosslessPolicy {
     }
 
     /// Get the PST representation of this policy.
-    fn pst(
-        &self,
-        fallback_pst: impl FnOnce() -> Result<pst::Policy, pst::PstConstructionError>,
-    ) -> Result<pst::Policy, pst::PstConstructionError> {
+    fn pst(&self, ast: &ast::Policy) -> Result<pst::Policy, pst::PstConstructionError> {
         match self {
-            Self::Empty => fallback_pst(),
+            Self::Empty => pst::Policy::try_from(ast.clone()),
             Self::Est(est) => {
                 let template: pst::Template = est.clone().try_into()?;
                 Ok(pst::Policy::Static(pst::StaticPolicy::try_from(template)?))
             }
             Self::Pst(pst) => Ok(pst.clone()),
-            Self::Text { text, slots } => {
+            Self::Text(text) => {
+                let slots = ast.env();
                 let template: pst::Template =
-                    parser::parse_policy_or_template_to_est(text)?.try_into()?;
+                    parser::parse_policy_or_template_to_est(text.get(ast.loc()))?.try_into()?;
                 if slots.is_empty() {
                     Ok(pst::Policy::Static(pst::StaticPolicy::try_from(template)?))
                 } else {
@@ -4896,51 +4885,31 @@ impl LosslessPolicy {
     }
 
     /// Get an owned PST representation of this policy.
-    fn try_into_pst(
-        self,
-        fallback_pst: impl FnOnce() -> Result<pst::Policy, pst::PstConstructionError>,
-    ) -> Result<pst::Policy, pst::PstConstructionError> {
+    fn try_into_pst(self, ast: ast::Policy) -> Result<pst::Policy, pst::PstConstructionError> {
         match self {
-            Self::Empty => fallback_pst(),
+            Self::Empty => pst::Policy::try_from(ast),
             Self::Est(est) => {
                 let template: pst::Template = est.try_into()?;
                 Ok(pst::Policy::Static(pst::StaticPolicy::try_from(template)?))
             }
             Self::Pst(pst) => Ok(pst),
-            Self::Text { text, slots } => {
-                let template: pst::Template =
-                    parser::parse_policy_or_template_to_est(&text)?.try_into()?;
-                if slots.is_empty() {
-                    Ok(pst::Policy::Static(pst::StaticPolicy::try_from(template)?))
-                } else {
-                    let pst_vals: HashMap<pst::SlotId, pst::EntityUID> = slots
-                        .into_iter()
-                        .map(|(k, v)| (pst::SlotId::from(k), v.into()))
-                        .collect();
-                    let static_policy = template.link(&pst_vals)?;
-                    Ok(pst::Policy::Static(static_policy))
-                }
-            }
+            Self::Text(_) => self.pst(&ast),
         }
     }
 
-    fn fmt(
-        &self,
-        fallback_est: impl FnOnce() -> est::Policy,
-        f: &mut std::fmt::Formatter<'_>,
-    ) -> std::fmt::Result {
+    fn fmt(&self, ast: &ast::Policy, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Empty => match self.est(fallback_est) {
+            Self::Empty => match self.est(ast) {
                 Ok(est) => write!(f, "{est}"),
                 Err(e) => write!(f, "<invalid policy: {e}>"),
             },
             Self::Pst(pst) => write!(f, "{pst}"), // Does PST -> EST
             Self::Est(est) => write!(f, "{est}"),
-            Self::Text { text, slots } => {
-                if slots.is_empty() {
-                    write!(f, "{text}")
+            Self::Text(text) => {
+                if ast.env().is_empty() {
+                    write!(f, "{}", text.get(ast.loc()))
                 } else {
-                    match self.est(fallback_est) {
+                    match self.est(ast) {
                         Ok(est) => write!(f, "{est}"),
                         Err(e) => write!(f, "<invalid linked policy: {e}>"),
                     }
@@ -6639,10 +6608,199 @@ action CreateList in Create appliesTo {
 }
 
 #[cfg(test)]
-mod test_lossless_empty {
-    use super::{LosslessPolicy, LosslessTemplate, Policy, PolicyId, Template};
+mod test_lossless {
+    use super::{
+        LosslessPolicy, LosslessTemplate, LosslessText, Policy, PolicyId, PolicySet, SlotId,
+        Template,
+    };
     use cedar_policy_core::pst;
     use cool_asserts::assert_matches;
+
+    #[test]
+    fn standalone_clones_share_the_full_source() {
+        // Multi-byte UTF-8 before the statement exercises full-source preservation.
+        let src = "// leading (café)\n permit(principal, action, resource); // trailing\n";
+        let policy = Policy::parse(None, src).unwrap();
+        let cloned = policy.clone();
+        assert_matches!(&cloned.lossless, LosslessPolicy::Text(text)
+            if text.get(cloned.ast.loc()).as_ptr() == policy.ast.loc().unwrap().src.as_ptr());
+        assert_eq!(cloned.to_cedar().as_deref(), Some(src));
+        assert_eq!(cloned.new_id(PolicyId::new("copy")).to_string(), src);
+
+        let src = "  permit(principal == ?principal, action, resource); // trailing\n";
+        let template = Template::parse(None, src).unwrap();
+        let cloned = template.clone();
+        assert_matches!(&cloned.lossless, LosslessTemplate::Text(text)
+            if text.get(cloned.ast.loc()).as_ptr() == template.ast.loc().unwrap().src.as_ptr());
+        assert_eq!(cloned.to_cedar(), src);
+        assert_eq!(cloned.new_id(PolicyId::new("copy")).to_string(), src);
+
+        let fallback = LosslessText::standalone(None, src);
+        let fallback_cloned = fallback.clone();
+        assert_eq!(
+            fallback_cloned.get(None).as_ptr(),
+            fallback.get(None).as_ptr()
+        );
+        drop(fallback);
+        assert_eq!(fallback_cloned.get(None), src);
+    }
+
+    #[test]
+    fn policy_set_keeps_separate_statement_text() {
+        // Multi-byte UTF-8 before and inside the statement exercises byte-offset span slicing.
+        let p = "@id(\"café\") permit(principal, // inside\n action, resource);";
+        let t = "forbid(principal == ?principal, action,  resource);";
+        let src = format!("// leading (café)\n{p}\n// next\n{t}\n");
+        let set = PolicySet::from_str_with_depth_limit(&src, 32).unwrap();
+        let cloned = set.clone();
+        let policy = cloned.policies().next().unwrap().new_id(PolicyId::new("p"));
+        let template = cloned
+            .templates()
+            .next()
+            .unwrap()
+            .new_id(PolicyId::new("t"));
+        assert_matches!(&policy.lossless, LosslessPolicy::Text(LosslessText::Span));
+        assert_matches!(
+            &template.lossless,
+            LosslessTemplate::Text(LosslessText::Span)
+        );
+        assert_eq!(
+            policy.ast.loc().unwrap().src.as_ptr(),
+            template.ast.loc().unwrap().src.as_ptr()
+        );
+        assert_eq!(policy.to_cedar().as_deref(), Some(p));
+        assert_eq!(template.to_cedar(), t);
+        assert_eq!(policy.to_string(), p);
+        assert_eq!(template.to_string(), t);
+        assert_eq!(template.to_pst().unwrap(), template.try_into_pst().unwrap());
+        assert_eq!(cloned.to_json().unwrap(), set.to_json().unwrap());
+    }
+
+    #[test]
+    fn repeated_merges_preserve_the_original_policy_and_template_sources() {
+        let p = "permit(principal, // keep this\n action, resource);";
+        let t = "forbid(principal == ?principal, action,  resource);";
+        let pid = PolicyId::new("policy0");
+        let tid = PolicyId::new("policy1");
+        let parsed: PolicySet = format!("// header\n{p}\n{t}").parse().unwrap();
+        let mut standalone = PolicySet::new();
+        standalone
+            .add(Policy::parse(Some(pid.clone()), p).unwrap())
+            .unwrap();
+        standalone
+            .add_template(Template::parse(Some(tid.clone()), t).unwrap())
+            .unwrap();
+
+        let text: PolicySet = "permit(principal,action,resource);
+            forbid(principal == ?principal,action,resource);"
+            .parse()
+            .unwrap();
+        let json = PolicySet::from_json_value(parsed.clone().to_json().unwrap()).unwrap();
+        for original in [parsed, standalone] {
+            for equivalent in [&text, &json] {
+                let mut merged = original.clone();
+                assert!(merged.merge(equivalent, false).unwrap().is_empty());
+                // The second merge pairs the core AST with the API's lossless text.
+                let mut result = PolicySet::new();
+                result.merge(&merged, false).unwrap();
+                let policy = result.policy(&pid).unwrap();
+                let template = result.template(&tid).unwrap();
+                assert_eq!(policy.to_cedar().as_deref(), Some(p));
+                assert_eq!(template.to_cedar(), t);
+                assert_eq!(policy.ast.loc(), original.policy(&pid).unwrap().ast.loc());
+                assert_eq!(
+                    template.ast.loc(),
+                    original.template(&tid).unwrap().ast.loc()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn link_after_merging_equivalent_templates_keeps_the_original_statement() {
+        let src = "permit(principal == ?principal, // original\n action, resource);";
+        let mut set: PolicySet = src.parse().unwrap();
+        let id = PolicyId::new("policy0");
+        let link = |mut set: PolicySet| {
+            let link_id = PolicyId::new("link");
+            set.link(
+                id.clone(),
+                link_id.clone(),
+                [(SlotId::principal(), r#"User::"alice""#.parse().unwrap())].into(),
+            )
+            .unwrap();
+            set.unlink(link_id).unwrap()
+        };
+        let expected = link(set.clone());
+        let other = PolicySet::from_json_value(set.clone().to_json().unwrap()).unwrap();
+        assert!(set.merge(&other, false).unwrap().is_empty());
+        let linked = link(set);
+        assert_eq!(
+            linked.ast.loc().unwrap().src.as_ptr(),
+            expected.ast.loc().unwrap().src.as_ptr()
+        );
+        assert_eq!(linked.to_json().unwrap(), expected.to_json().unwrap());
+        assert_eq!(linked.to_pst().unwrap(), expected.to_pst().unwrap());
+        assert_eq!(
+            linked.try_into_pst().unwrap(),
+            expected.try_into_pst().unwrap()
+        );
+    }
+
+    #[test]
+    fn merge_renames_conflicts_but_preserves_each_source() {
+        let p = "permit(principal, action, resource);";
+        let t = "forbid(principal == ?principal, // keep\n action, resource);";
+        let mut set: PolicySet = p.parse().unwrap();
+        let other: PolicySet = t.parse().unwrap();
+        let id = PolicyId::new("policy0");
+        assert!(set.merge(&other, false).is_err());
+        let renaming = set.merge(&other, true).unwrap();
+        let tid = &renaming[&id];
+        assert_eq!(set.policy(&id).unwrap().to_cedar().as_deref(), Some(p));
+        assert_eq!(set.template(tid).unwrap().to_cedar(), t);
+        let link = PolicyId::new("link");
+        set.link(
+            tid.clone(),
+            link.clone(),
+            [(SlotId::principal(), r#"User::"alice""#.parse().unwrap())].into(),
+        )
+        .unwrap();
+        let linked = set.policy(&link).unwrap();
+        assert_eq!(linked.template_id(), Some(tid));
+        assert_eq!(linked.ast.loc().unwrap().snippet(), Some(t));
+    }
+
+    #[test]
+    fn cloned_text_link_uses_ast_bindings() {
+        let mut set: PolicySet = "permit(principal == ?principal, action, resource);"
+            .parse()
+            .unwrap();
+        let id = PolicyId::new("link");
+        set.link(
+            PolicyId::new("policy0"),
+            id.clone(),
+            [(SlotId::principal(), r#"User::"alice""#.parse().unwrap())].into(),
+        )
+        .unwrap();
+        let linked = set.policy(&id).unwrap().clone();
+        drop(set);
+        let expected = Policy::parse(
+            Some(id),
+            r#"permit(principal == User::"alice", action, resource);"#,
+        )
+        .unwrap();
+        assert_eq!(linked.to_cedar(), None);
+        // Linked policies serialize entity literals with an explicit __entity escape.
+        let round_trip =
+            Policy::from_json(Some(linked.id().clone()), linked.to_json().unwrap()).unwrap();
+        assert_eq!(round_trip, expected);
+        assert_eq!(linked.to_pst().unwrap(), expected.to_pst().unwrap());
+        assert_eq!(
+            linked.try_into_pst().unwrap(),
+            expected.try_into_pst().unwrap()
+        );
+    }
 
     #[test]
     fn test_lossless_empty_policy() {
@@ -6651,7 +6809,7 @@ mod test_lossless_empty {
             .expect("Failed to parse");
         let lossy_policy0 = Policy {
             ast: policy0.ast.clone(),
-            lossless: LosslessPolicy::policy_or_template_text(None::<&str>),
+            lossless: LosslessPolicy::from_span(None),
         };
         // The `to_cedar` representation becomes lossy since we didn't provide text
         assert_eq!(
@@ -6661,10 +6819,7 @@ mod test_lossless_empty {
             ))
         );
         // The EST representation is obtained from the AST
-        let lossy_policy0_est = lossy_policy0
-            .lossless
-            .est(|| policy0.ast.clone().into())
-            .unwrap();
+        let lossy_policy0_est = lossy_policy0.lossless.est(&policy0.ast).unwrap();
         assert_eq!(lossy_policy0_est, policy0.ast.into());
     }
 
@@ -6675,7 +6830,7 @@ mod test_lossless_empty {
             .expect("Failed to parse");
         let lossy_template0 = Template {
             ast: template0.ast.clone(),
-            lossless: LosslessTemplate::from_text(None::<&str>),
+            lossless: LosslessTemplate::from_span(None),
         };
         // The `to_cedar` representation becomes lossy since we didn't provide text
         assert_eq!(
@@ -6683,10 +6838,7 @@ mod test_lossless_empty {
             String::from("permit(\n  principal == ?principal,\n  action,\n  resource\n);")
         );
         // The EST representation is obtained from the AST
-        let lossy_template0_est = lossy_template0
-            .lossless
-            .est(|| template0.ast.clone().into())
-            .unwrap();
+        let lossy_template0_est = lossy_template0.lossless.est(&template0.ast).unwrap();
         assert_eq!(lossy_template0_est, template0.ast.into());
     }
 
@@ -6699,7 +6851,7 @@ mod test_lossless_empty {
         .expect("parse");
         let empty = Policy {
             ast: p.ast,
-            lossless: LosslessPolicy::policy_or_template_text(None::<&str>),
+            lossless: LosslessPolicy::from_span(None),
         };
         assert_matches!(
             empty.try_into_pst().unwrap().body(),
@@ -6722,7 +6874,7 @@ mod test_lossless_empty {
         .expect("parse");
         let empty = Template {
             ast: t.ast,
-            lossless: LosslessTemplate::from_text(None::<&str>),
+            lossless: LosslessTemplate::from_span(None),
         };
         assert_matches!(
             empty.try_into_pst().unwrap(),

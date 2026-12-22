@@ -51,8 +51,26 @@ use crate::parser::depth::{check_depth, check_policies_depth, check_policy_depth
 /// simple main function for parsing policies
 /// generates numbered ids
 pub fn parse_policyset(text: &str) -> Result<ast::PolicySet, err::ParseErrors> {
+    parse_policyset_with_depth_limit(text, None)
+}
+
+/// Like [`parse_policyset`], with an optional limit on expression depth.
+pub fn parse_policyset_with_depth_limit(
+    text: &str,
+    depth_limit: Option<usize>,
+) -> Result<ast::PolicySet, err::ParseErrors> {
+    parse_policyset_cst(text, depth_limit)?.to_policyset()
+}
+
+fn parse_policyset_cst(
+    text: &str,
+    depth_limit: Option<usize>,
+) -> Result<Node<Option<cst::Policies>>, err::ParseErrors> {
     let cst = text_to_cst::parse_policies(text)?;
-    cst.to_policyset()
+    if let Some(depth_limit) = depth_limit {
+        check_policies_depth(&cst, depth_limit)?;
+    }
+    Ok(cst)
 }
 
 /// Like `parse_policyset()`, but also returns the (lossless) original text of
@@ -64,10 +82,7 @@ pub fn parse_policyset_and_also_return_policy_text(
     text: &str,
     depth_limit: Option<usize>,
 ) -> Result<(HashMap<ast::PolicyID, Option<&str>>, ast::PolicySet), err::ParseErrors> {
-    let cst = text_to_cst::parse_policies(text)?;
-    if let Some(depth_limit) = depth_limit {
-        check_policies_depth(&cst, depth_limit)?;
-    }
+    let cst = parse_policyset_cst(text, depth_limit)?;
     let pset = cst.to_policyset()?;
     #[expect(
         clippy::expect_used,
