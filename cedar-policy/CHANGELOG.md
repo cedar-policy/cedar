@@ -19,6 +19,9 @@ Cedar Language Version: TBD
 - The JSON schema format now accepts `{"type": "EntityOrCommon"}` with no `name` as a reference to a common
   type named `EntityOrCommon`. Converting a Cedar schema with `context: EntityOrCommon` to JSON can
   now be parsed back.
+- Displaying a policy parsed from JSON no longer panics when the policy contains an `__extn` value escape that
+  calls a method-style extension function with no arguments, such as
+  `{"Value": {"__extn": {"fn": "isIpv4", "args": []}}}`.
 
 ## [4.16.0] - 2026-12-16
 
