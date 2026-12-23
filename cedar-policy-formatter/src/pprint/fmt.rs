@@ -306,6 +306,39 @@ when
     }
 
     #[test]
+    fn test_trailing_comma_comments_kept() {
+        // The formatter removes trailing commas, but must keep their comments.
+        let config = Config {
+            line_width: 80,
+            indent_width: 2,
+        };
+        let cedar_source = fs::read_to_string("tests/trailing_comma_comments.cedar").unwrap();
+        let formatted = policies_str_to_pretty(&cedar_source, &config).unwrap();
+        for comment in [
+            r#"Action::"edit" // edit is needed for drafts"#,
+            "resource // any resource",
+            ") // office network",
+            "// first",
+            "// second",
+            "// third",
+            "3 // senior",
+            "// no more scope",
+            ") // end of scope",
+            "// before the comma",
+        ] {
+            assert_eq!(
+                formatted.matches(comment).count(),
+                1,
+                "`{comment}` was lost or moved:\n{formatted}"
+            );
+        }
+        assert_eq!(
+            policies_str_to_pretty(&formatted, &config).unwrap(),
+            formatted
+        );
+    }
+
+    #[test]
     fn test_format_files() {
         let config = Config {
             line_width: 80,
