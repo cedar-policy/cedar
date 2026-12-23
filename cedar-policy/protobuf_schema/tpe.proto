@@ -1,0 +1,133 @@
+//
+// Copyright Cedar Contributors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+
+syntax = "proto3";
+package cedar_policy_tpe;
+
+import "core.proto";
+import "validator.proto";
+
+// the protobuf Residual message describes a TPE residual: an `Expr` with a
+// type on every node and an `error` variant.
+message Residual {
+    cedar_policy_validator.Type ty = 1;
+
+    oneof residual_kind {
+        cedar_policy_core.Expr.Var var = 2;
+        // a concrete value, encoded as for entity attributes
+        cedar_policy_core.Expr val = 3;
+        If if = 4;
+        And and = 5;
+        Or or = 6;
+        UnaryApp uApp = 7;
+        BinaryApp bApp = 8;
+        ExtensionFunctionApp extApp = 9;
+        GetAttr getAttr = 10;
+        HasAttr hasAttr = 11;
+        Like like = 12;
+        Is is = 13;
+        Set set = 14;
+        Record record = 15;
+        ExtHasAttr extHasAttr = 16;
+        Error error = 17;
+    }
+
+    message If {
+        Residual test_expr = 1;
+        Residual then_expr = 2;
+        Residual else_expr = 3;
+    }
+
+    message And {
+        Residual left = 1;
+        Residual right = 2;
+    }
+
+    message Or {
+        Residual left = 1;
+        Residual right = 2;
+    }
+
+    message UnaryApp {
+        cedar_policy_core.Expr.UnaryApp.Op op = 1;
+        Residual expr = 2;
+    }
+
+    message BinaryApp {
+        cedar_policy_core.Expr.BinaryApp.Op op = 1;
+        Residual left = 2;
+        Residual right = 3;
+    }
+
+    message ExtensionFunctionApp {
+        cedar_policy_core.Name fn_name = 1;
+        repeated Residual args = 2;
+    }
+
+    message GetAttr {
+        Residual expr = 1;
+        string attr = 2;
+    }
+
+    message HasAttr {
+        Residual expr = 1;
+        string attr = 2;
+    }
+
+    message ExtHasAttr {
+        Residual expr = 1;
+        repeated string attrs = 2;
+    }
+
+    message Like {
+        Residual expr = 1;
+        repeated cedar_policy_core.Expr.Like.PatternElem pattern = 2;
+    }
+
+    message Is {
+        Residual expr = 1;
+        cedar_policy_core.Name entity_type = 2;
+    }
+
+    message Set {
+        repeated Residual elements = 1;
+    }
+
+    message Record {
+        map<string, Residual> items = 1;
+    }
+
+    // Zero-arity constructors represented as enums with only one member
+    enum Error {
+        // the one option for the enum
+        unit = 0;
+    }
+}
+
+// the protobuf ResidualPolicy message describes the residual of a policy,
+// with the policy's id, annotations, and effect.
+message ResidualPolicy {
+    string id = 1;
+    map<string, string> annotations = 2;
+    cedar_policy_core.Effect effect = 3;
+    Residual residual = 4;
+}
+
+// the protobuf ResidualPolicySet message describes the residual policies of
+// a TPE response, which have distinct ids.
+message ResidualPolicySet {
+    repeated ResidualPolicy policies = 1;
+}

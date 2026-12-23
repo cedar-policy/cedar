@@ -417,61 +417,71 @@ impl TryFrom<models::Type> for types::Type {
 impl<'a> TypeEncoder<'a> {
     /// # Panics
     /// If `v` has no protobuf encoding, e.g. `Never` or an open record.
-    #[expect(clippy::expect_used, clippy::panic, reason = "experimental feature")]
+    #[expect(clippy::expect_used, reason = "experimental feature")]
     fn encode_type(&mut self, v: &'a types::Type) -> models::Type {
-        match v {
-            types::Type::Never => panic!("can't encode Never type in protobuf; Never should never appear in a Schema"),
-            types::Type::Bool(types::BoolType::True | types::BoolType::False) => panic!("can't encode singleton boolean type in protobuf; singleton boolean types should never appear in a Schema"),
-            types::Type::Bool(types::BoolType::AnyBool) => models::Type {
-                data: Some(models::r#type::Data::Prim(models::r#type::Prim::Bool.into())),
-            },
-            types::Type::Long => models::Type {
-                data: Some(models::r#type::Data::Prim(models::r#type::Prim::Long.into())),
-            },
-            types::Type::String => models::Type {
-                data: Some(models::r#type::Data::Prim(models::r#type::Prim::String.into())),
-            },
-            types::Type::Set { element_type } => models::Type {
-                data: Some(models::r#type::Data::SetElem(Box::new(self.encode_type(
-                    element_type
-                        .as_ref()
-                        .expect("can't encode Set without element type in protobuf; Set-without-element-type should never appear in a Schema")
-                        .as_ref(),
-                )))),
-            },
-            types::Type::Entity(types::EntityKind::Entity(lub)) => models::Type {
-                data: Some(models::r#type::Data::Entity(models::Name::from(lub.get_single_entity().expect("can't encode non-singleton LUB in protobuf; non-singleton LUB types should never appear in a Schema").as_ref()))),
-            },
-            types::Type::Record{ attrs, open_attributes } => {
-                assert_eq!(open_attributes, &types::OpenTag::ClosedAttributes, "can't encode open record in protobuf");
-                let id = attrs.id();
+        self.try_encode_type(v)
+            .expect("type should have a protobuf encoding, as it appears in a Schema")
+    }
+
+    /// Fails if `v` has no protobuf encoding, e.g. `Never` or an open record.
+    fn try_encode_type(
+        &mut self,
+        v: &'a types::Type,
+    ) -> Result<models::Type, ProtobufConversionError> {
+        use models::r#type::{Data, Prim};
+        let unsupported = || {
+            ProtobufConversionError::InvalidValue(format!("type `{v}` has no protobuf encoding"))
+        };
+        let data = match v {
+            types::Type::Bool(_) => Data::Prim(Prim::Bool.into()),
+            types::Type::Long => Data::Prim(Prim::Long.into()),
+            types::Type::String => Data::Prim(Prim::String.into()),
+            types::Type::Set {
+                element_type: Some(elem),
+            } => Data::SetElem(Box::new(self.try_encode_type(elem)?)),
+            types::Type::Entity(types::EntityKind::Entity(lub)) => Data::Entity(
+                models::Name::from(lub.get_single_entity().ok_or_else(unsupported)?.as_ref()),
+            ),
+            types::Type::Record {
+                attrs,
+                open_attributes: types::OpenTag::ClosedAttributes,
+            } => {
                 if !self.shared.is_shared(attrs) {
-                    return models::Type {
-                        data: Some(models::r#type::Data::Record(models::r#type::Record { attrs: self.encode_attrs(attrs) })),
-                    };
-                }
-                let index = if let Some(index) = self.def_index.get(&id) {
-                    *index
+                    Data::Record(models::r#type::Record {
+                        attrs: self.try_encode_attrs(attrs)?,
+                    })
+                } else if let Some(index) = self.def_index.get(&attrs.id()) {
+                    Data::TypeRef(*index)
                 } else {
                     let def = models::Type {
-                        data: Some(models::r#type::Data::Record(models::r#type::Record { attrs: self.encode_attrs(attrs) })),
+                        data: Some(Data::Record(models::r#type::Record {
+                            attrs: self.try_encode_attrs(attrs)?,
+                        })),
                     };
+                    #[expect(
+                        clippy::expect_used,
+                        reason = "a schema cannot have 2^32 or more record types"
+                    )]
                     let index = u32::try_from(self.type_defs.len())
                         .expect("a schema has fewer than 2^32 record types");
                     self.type_defs.push(def);
-                    self.def_index.insert(id, index);
-                    index
-                };
-                models::Type {
-                    data: Some(models::r#type::Data::TypeRef(index)),
+                    self.def_index.insert(attrs.id(), index);
+                    Data::TypeRef(index)
                 }
             }
-            types::Type::Entity(types::EntityKind::AnyEntity) => panic!("can't encode AnyEntity type in protobuf; AnyEntity should never appear in a Schema"),
-            types::Type::ExtensionType { name } => models::Type {
-                data: Some(models::r#type::Data::Ext(models::Name::from(name))),
-            },
-        }
+            types::Type::ExtensionType { name } => Data::Ext(models::Name::from(name)),
+            types::Type::Never
+            | types::Type::Set { element_type: None }
+            | types::Type::Entity(types::EntityKind::AnyEntity)
+            | types::Type::Record { .. } => return Err(unsupported()),
+        };
+        Ok(models::Type { data: Some(data) })
     }
+}
+
+#[cfg(feature = "tpe")]
+pub(super) fn try_encode_type(v: &types::Type) -> Result<models::Type, ProtobufConversionError> {
+    TypeEncoder::inline().try_encode_type(v)
 }
 
 /// # Panics
@@ -496,20 +506,34 @@ impl TypeDecoder {
 }
 
 impl<'a> TypeEncoder<'a> {
+    /// # Panics
+    /// If an attribute type has no protobuf encoding.
+    #[expect(
+        clippy::expect_used,
+        reason = "attribute types in a `Schema` always have a protobuf encoding"
+    )]
     fn encode_attrs(
         &mut self,
         attrs: &'a types::Attributes,
     ) -> HashMap<String, models::AttributeType> {
+        self.try_encode_attrs(attrs)
+            .expect("type should have a protobuf encoding, as it appears in a Schema")
+    }
+
+    fn try_encode_attrs(
+        &mut self,
+        attrs: &'a types::Attributes,
+    ) -> Result<HashMap<String, models::AttributeType>, ProtobufConversionError> {
         attrs
             .iter()
             .map(|(k, v)| {
-                (
+                Ok((
                     k.to_string(),
                     models::AttributeType {
-                        attr_type: Some(self.encode_type(&v.attr_type)),
+                        attr_type: Some(self.try_encode_type(&v.attr_type)?),
                         is_required: v.is_required,
                     },
-                )
+                ))
             })
             .collect()
     }

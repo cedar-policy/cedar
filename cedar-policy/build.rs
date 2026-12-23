@@ -27,12 +27,17 @@ fn main() {
 )]
 fn generate_schemas() {
     let mut config = prost_build::Config::new();
-    config.btree_map([".cedar_policy_core.Expr.Record.items"]);
+    config.btree_map([
+        ".cedar_policy_core.Expr.Record.items",
+        ".cedar_policy_tpe.Residual.Record.items",
+    ]);
     config
         .compile_protos(
             &[
                 "./protobuf_schema/core.proto",
                 "./protobuf_schema/validator.proto",
+                #[cfg(feature = "tpe")]
+                "./protobuf_schema/tpe.proto",
             ],
             &["./protobuf_schema"],
         )
