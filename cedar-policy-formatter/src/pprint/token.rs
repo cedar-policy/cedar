@@ -56,6 +56,22 @@ impl<'src> Comment<'src> {
         }
     }
 
+    /// Move the comment on a trailing comma to the tokens on either side of it.
+    /// `prev` is the comment on the last token of the final element, and `next`
+    /// is the comment on the closing bracket.
+    pub fn move_to_neighbors(mut self, prev: &mut Self, next: &mut Self) {
+        if self.leading_comment.is_empty() && prev.trailing_comment.is_empty() {
+            // Keep the comment on the same line as the final element.
+            prev.trailing_comment = self.trailing_comment;
+        } else {
+            if !self.trailing_comment.is_empty() {
+                self.leading_comment.push(self.trailing_comment);
+            }
+            self.leading_comment.append(&mut next.leading_comment);
+            next.leading_comment = self.leading_comment;
+        }
+    }
+
     pub fn leading_comment(&self) -> &[&'src str] {
         &self.leading_comment
     }

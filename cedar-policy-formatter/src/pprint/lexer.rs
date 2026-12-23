@@ -70,5 +70,28 @@ pub fn get_token_stream(
         Comment::new(current_leading_comment, current_trailing_comment),
     ));
 
-    Some((wrapped_tokens, get_comment(end_of_file_comment)))
+    Some((
+        remove_trailing_commas(wrapped_tokens),
+        get_comment(end_of_file_comment),
+    ))
+}
+
+/// Remove trailing commas, which are not represented in the CST and are not
+/// printed by the formatter. Any comments on them are kept by moving them to the
+/// adjacent tokens.
+fn remove_trailing_commas(tokens: Vec<WrappedToken<'_>>) -> Vec<WrappedToken<'_>> {
+    let mut result: Vec<WrappedToken<'_>> = Vec::with_capacity(tokens.len());
+    for mut token in tokens {
+        if matches!(token.token, Token::RParen | Token::RBracket | Token::RBrace) {
+            if let Some(comma) = result.pop_if(|t| t.token == Token::Comma) {
+                if let Some(prev) = result.last_mut() {
+                    comma
+                        .comment
+                        .move_to_neighbors(&mut prev.comment, &mut token.comment);
+                }
+            }
+        }
+        result.push(token);
+    }
+    result
 }

@@ -28,6 +28,8 @@ Cedar Language Version: TBD
 - Displaying a policy parsed from JSON no longer panics when the policy contains an `__extn` value escape that
   calls a method-style extension function with no arguments, such as
   `{"Value": {"__extn": {"fn": "isIpv4", "args": []}}}`.
+- The policy formatter no longer drops comments attached to a trailing comma, as in `[1, 2, // comment` followed by
+  `]` on the next line.
 
 ## [4.16.0] - 2026-12-16
 
