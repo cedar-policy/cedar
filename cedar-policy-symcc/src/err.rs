@@ -38,6 +38,22 @@ pub enum Error {
     /// Action not found in schema.
     #[error("action not found in schema: {0}")]
     ActionNotInSchema(String),
+    /// The principal type is not one the action applies to.
+    #[error("action {action} does not apply to principal type {principal_type} in the schema")]
+    PrincipalTypeNotApplicable {
+        /// The principal type of the request environment
+        principal_type: String,
+        /// The action of the request environment
+        action: String,
+    },
+    /// The resource type is not one the action applies to.
+    #[error("action {action} does not apply to resource type {resource_type} in the schema")]
+    ResourceTypeNotApplicable {
+        /// The resource type of the request environment
+        resource_type: String,
+        /// The action of the request environment
+        action: String,
+    },
     /// Errors during symbolic compilation.
     #[error("symbolic compilation failed: {0}")]
     CompileError(#[from] CompileError),
