@@ -425,7 +425,7 @@ impl SymEnv {
         env: &Env,
     ) -> Result<Self, SymbolizeError> {
         let type_env = Environment::from_request_env(req_env, schema.as_ref())
-            .ok_or(SymbolizeError::IllFormedTypeEnv)?;
+            .map_err(|_| SymbolizeError::IllFormedTypeEnv)?;
         Ok(SymEnv {
             request: SymRequest::from_request(&type_env, &env.request)?,
             entities: Arc::new(SymEntities::from_entities(&type_env, &env.entities)?),

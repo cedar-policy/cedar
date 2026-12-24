@@ -29,7 +29,7 @@ use cedar_policy::{Effect, Policy, PolicySet, RequestEnv, Schema};
 use nonempty::{nonempty, NonEmpty};
 use std::fmt;
 
-use err::{Error, Result};
+use err::Result;
 use solver::Solver;
 use symcc::{well_typed_policies, well_typed_policy, Environment, SymCompiler};
 use symccopt::{
@@ -58,8 +58,7 @@ impl SymEnv {
     /// Constructs a new [`SymEnv`] from the given [`Schema`] and [`RequestEnv`].
     pub fn new(schema: &Schema, req_env: &RequestEnv) -> Result<Self> {
         schema.as_ref().check_complete()?;
-        let env = Environment::from_request_env(req_env, schema.as_ref())
-            .ok_or_else(|| Error::ActionNotInSchema(req_env.action().to_string()))?;
+        let env = Environment::from_request_env(req_env, schema.as_ref())?;
         Ok(Self::of_env(&env)?)
     }
 }

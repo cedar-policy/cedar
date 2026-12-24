@@ -1175,3 +1175,35 @@ fn validation_error_pretty_print() {
       help: did you mean `description`?
     ");
 }
+
+/// A mistyped `--principal-type` or `--resource-type` must not be reported as verified.
+#[test]
+fn test_inapplicable_types_are_rejected() {
+    let schema = write_temp(SAMPLE_SCHEMA);
+    let policy = write_temp(PERMIT_ALL);
+
+    for (principal, resource, bad) in [
+        ("Ghost", "Thing", "principal type Ghost"),
+        ("Identity", "Ghost", "resource type Ghost"),
+    ] {
+        cargo::cargo_bin_cmd!("cedar")
+            .arg("symcc")
+            .arg("--principal-type")
+            .arg(principal)
+            .arg("--action")
+            .arg(r#"Action::"view""#)
+            .arg("--resource-type")
+            .arg(resource)
+            .arg("--schema")
+            .arg(schema.path())
+            .arg("--error-format")
+            .arg("plain")
+            .arg("always-allows")
+            .arg("--policies")
+            .arg(policy.path())
+            .assert()
+            .failure()
+            .stdout(predicates::str::contains("VERIFIED").not())
+            .stderr(predicates::str::contains(bad));
+    }
+}
