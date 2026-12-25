@@ -123,6 +123,11 @@ pub fn is_authorized_batched(
         // check that all requested entities were loaded and return error otherwise
 
         for (id, e_option) in loaded_entities {
+            // The loader may return more than was requested, including entities
+            // that are already held (the schema's actions): keep the first copy.
+            if entities.contains_entity(&id) {
+                continue;
+            }
             match e_option {
                 Some(e) => {
                     entities.add_entities(
@@ -224,6 +229,72 @@ mod tests {
         let decision = is_authorized_batched(&request, &ps, &schema, &mut loader, 3)
             .expect("should reach a decision");
         (decision, loader)
+    }
+
+    /// Loader that answers every request with `None` and also returns
+    /// `extra`, which the `EntityLoader` contract allows ("loading more
+    /// entities than requested is allowed").
+    struct ExtraLoader {
+        extra: Vec<Entity>,
+    }
+
+    impl EntityLoader for ExtraLoader {
+        fn load_entities(
+            &mut self,
+            uids: &HashSet<EntityUID>,
+        ) -> HashMap<EntityUID, Option<Entity>> {
+            let mut loaded: HashMap<_, _> = uids.iter().map(|u| (u.clone(), None)).collect();
+            loaded.extend(
+                self.extra
+                    .iter()
+                    .map(|e| (e.uid().clone(), Some(e.clone()))),
+            );
+            loaded
+        }
+    }
+
+    fn run_with_loader(policies: &str, loader: &mut dyn EntityLoader) -> Decision {
+        let schema = ValidatorSchema::from_cedarschema_str(
+            r#"
+            entity User;
+            entity Document;
+            action all;
+            action read in [all] appliesTo { principal: [User], resource: [Document] };
+            "#,
+            Extensions::all_available(),
+        )
+        .expect("schema should parse")
+        .0;
+        let request = Request::new(
+            (r#"User::"alice""#.parse().expect("uid should parse"), None),
+            (r#"Action::"read""#.parse().expect("uid should parse"), None),
+            (
+                r#"Document::"doc""#.parse().expect("uid should parse"),
+                None,
+            ),
+            Context::empty(),
+            Some(&RequestSchemaAllPass {}),
+            Extensions::all_available(),
+        )
+        .expect("request should be valid");
+        let ps = parse_policyset(policies).expect("policies should parse");
+        is_authorized_batched(&request, &ps, &schema, loader, 3).expect("should reach a decision")
+    }
+
+    /// An entity returned beyond the requested ones may be a schema action,
+    /// which the evaluator already holds.
+    #[test]
+    fn loading_an_action_the_schema_already_provides_is_allowed() {
+        let mut loader = ExtraLoader {
+            extra: vec![Entity::with_uid(
+                r#"Action::"all""#.parse().expect("uid should parse"),
+            )],
+        };
+        let decision = run_with_loader(
+            r#"permit(principal, action, resource) when { principal in User::"group" };"#,
+            &mut loader,
+        );
+        assert_eq!(decision, Decision::Deny);
     }
 
     #[test]
