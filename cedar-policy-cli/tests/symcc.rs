@@ -1176,7 +1176,8 @@ fn validation_error_pretty_print() {
     ");
 }
 
-/// A mistyped `--principal-type` or `--resource-type` must not be reported as verified.
+/// A `--principal-type` or `--resource-type` that the action does not apply to must not be
+/// reported as verified, whether or not the type is declared in the schema.
 #[test]
 fn test_inapplicable_types_are_rejected() {
     let schema = write_temp(SAMPLE_SCHEMA);
@@ -1185,6 +1186,9 @@ fn test_inapplicable_types_are_rejected() {
     for (principal, resource, bad) in [
         ("Ghost", "Thing", "principal type Ghost"),
         ("Identity", "Ghost", "resource type Ghost"),
+        // Declared in the schema, but `view` does not apply to them
+        ("Account", "Thing", "principal type Account"),
+        ("Identity", "Account", "resource type Account"),
     ] {
         cargo::cargo_bin_cmd!("cedar")
             .arg("symcc")
