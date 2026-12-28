@@ -2075,6 +2075,18 @@ mod ancestors_tests {
     }
 
     #[test]
+    fn is_ancestor_of_is_reflexive() {
+        let present = EntityUid::from_strs("T", "present");
+        let absent = EntityUid::from_strs("T", "absent");
+        let entity = Entity::new_no_attrs(present.clone(), HashSet::new());
+        let entities = Entities::from_entities([entity], None).unwrap();
+        assert!(entities.is_ancestor_of(&present, &present));
+        assert!(entities.is_ancestor_of(&absent, &absent));
+        assert!(!entities.is_ancestor_of(&present, &absent));
+        assert!(!entities.is_ancestor_of(&absent, &present));
+    }
+
+    #[test]
     fn dangling_parent_transitive_closure_update() {
         // Setup B -> C
         let initial_entities = serde_json::json!([

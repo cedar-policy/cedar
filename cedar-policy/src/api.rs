@@ -886,10 +886,12 @@ impl Entities {
     /// Is entity `a` an ancestor of entity `b`?
     /// Same semantics as `b in a` in the Cedar language
     pub fn is_ancestor_of(&self, a: &EntityUid, b: &EntityUid) -> bool {
-        match self.0.entity(b.as_ref()) {
-            Dereference::Data(b) => b.is_descendant_of(a.as_ref()),
-            _ => a == b, // if b doesn't exist, `b in a` is only true if `b == a`
-        }
+        // `in` is reflexive, whether or not the entity exists
+        a == b
+            || match self.0.entity(b.as_ref()) {
+                Dereference::Data(b) => b.is_descendant_of(a.as_ref()),
+                _ => false, // if b doesn't exist, `b in a` is only true if `b == a`
+            }
     }
 
     /// Get an iterator over the ancestors of the given Euid.
