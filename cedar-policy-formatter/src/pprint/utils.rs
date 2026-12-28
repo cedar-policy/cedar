@@ -177,20 +177,23 @@ pub fn add_comment<'src>(
 /// lines  _everywhere_, including in places where that may not be desired
 /// (e.g., in string literals).
 fn remove_empty_interior_lines(s: &str) -> String {
-    let mut new_s = String::new();
-    if s.starts_with('\n') {
-        new_s.push('\n');
-    }
-    new_s.push_str(
-        s.split_inclusive('\n')
-            // in the case where `s` does not end in a newline, `!ss.contains('\n')`
+    s.split_inclusive('\n')
+        .enumerate()
+        .filter_map(|(i, line)| {
+            // in the case where `s` does not end in a newline, `!line.contains('\n')`
             // preserves whitespace on the last line
-            .filter(|ss| !ss.trim().is_empty() || !ss.contains('\n'))
-            .collect::<Vec<_>>()
-            .join("")
-            .as_str(),
-    );
-    new_s
+            if !line.trim().is_empty() || !line.contains('\n') {
+                Some(line)
+            } else if i == 0 {
+                // `s` starts right after a string or a comment, so this newline
+                // ends the line that the string or comment is on. The line may
+                // have trailing spaces, which are dropped.
+                Some("\n")
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 /// Remove empty lines, safely handling newlines that occur in quotations.

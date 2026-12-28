@@ -243,6 +243,49 @@ mod tests {
     }
 
     #[test]
+    fn test_comment_on_line_after_string() {
+        // A comment on its own line must stay there when the line before it ends
+        // with a string literal, and formatting must be idempotent.
+        let config = Config {
+            line_width: 80,
+            indent_width: 2,
+        };
+        let cedar_source = r#"permit(principal, action, resource) when {
+            principal.role == "admin"
+            // only for active users
+            && principal.active
+        } unless {
+            context.tags == {
+                env: "prod"
+                // add more tags here
+            }
+        };"#;
+        let formatted = policies_str_to_pretty(cedar_source, &config).unwrap();
+        assert_eq!(
+            formatted,
+            r#"permit (principal, action, resource)
+when
+{
+  principal.role == "admin"
+  // only for active users
+  &&
+  principal.active
+}
+unless
+{
+  context.tags == { env: "prod"
+  // add more tags here
+  }
+};
+"#
+        );
+        assert_eq!(
+            policies_str_to_pretty(&formatted, &config).unwrap(),
+            formatted
+        );
+    }
+
+    #[test]
     fn test_method_call_not_split() {
         // A method name must stay on the same line as its argument list, and
         // formatting must be idempotent (#2119).

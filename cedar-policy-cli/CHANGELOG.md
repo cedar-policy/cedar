@@ -5,6 +5,11 @@ Changes to the Cedar language, which are likely to affect users of the CLI, are 
 
 ## Unreleased
 
+### Fixed
+
+- `format` no longer moves a comment on its own line to the end of the line before it when that line ends with a string
+  literal. Formatting such a policy again changed it once more, so `format --check` failed right after `format --write`.
+
 ## 4.16.0
 
 ### Fixed
