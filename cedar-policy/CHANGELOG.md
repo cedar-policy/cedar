@@ -81,8 +81,9 @@ and will be removing them in future versions of Cedar.
   namespace `NS` that also defines actions. Cedar schema text and JSON
   resolve such a reference to `NS::Action`, so the schema changed meaning when printed and parsed again (#2745).
   `Schema::schema_link` also refuses a link that would produce such a schema.
-- The error for a `datetime` string with an out-of-range UTC offset shows the offset as written, such as `-0960`.
-  It used to drop the sign and leading zeros and print `960` (#2758).
+- `Policy::to_cedar()` and `PolicySet::to_cedar()` now return `None` for a template-linked policy whose template
+  came from JSON or PST, as they already did for one parsed from Cedar text. Previously they returned
+  `Template Instance of ...`, which is not Cedar syntax.
 
 ## [4.15.0] - 2026-11-16
 

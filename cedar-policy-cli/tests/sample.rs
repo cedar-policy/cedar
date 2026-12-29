@@ -1353,6 +1353,44 @@ fn test_translate_policy_without_cedar_syntax() {
 }
 
 #[test]
+fn test_translate_policy_with_template_link() {
+    // A template-linked policy has no Cedar syntax, so translation must fail
+    // rather than print `Template Instance of ...`, which does not parse.
+    let json = r#"{
+        "staticPolicies": {},
+        "templates": {
+            "t0": {
+                "effect": "permit",
+                "principal": { "op": "==", "slot": "?principal" },
+                "action": { "op": "All" },
+                "resource": { "op": "All" },
+                "conditions": []
+            }
+        },
+        "templateLinks": [{
+            "templateId": "t0",
+            "newId": "l0",
+            "values": { "?principal": { "type": "User", "id": "alice" } }
+        }]
+    }"#;
+    let output = cargo::cargo_bin_cmd!("cedar")
+        .arg("translate-policy")
+        .arg("--direction")
+        .arg("json-to-cedar")
+        .write_stdin(json)
+        .assert()
+        .code(1);
+
+    let stdout = std::str::from_utf8(&output.get_output().stdout).unwrap();
+    let stderr = std::str::from_utf8(&output.get_output().stderr).unwrap();
+    assert_eq!(stdout, "");
+    assert!(
+        stderr.contains("template-linked policies"),
+        "unexpected error: {stderr}"
+    );
+}
+
+#[test]
 fn test_translate_schema() {
     let cedar_filename = "sample-data/tiny_sandboxes/translate-schema/tinytodo.cedarschema";
     let json_filename = "sample-data/tiny_sandboxes/translate-schema/tinytodo.cedarschema.json";
