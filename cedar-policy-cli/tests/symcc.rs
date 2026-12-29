@@ -27,6 +27,7 @@
 
 use assert_cmd::cargo;
 use predicates::prelude::PredicateBooleanExt;
+use rstest::rstest;
 use std::io::Write;
 use tempfile::NamedTempFile;
 
@@ -1178,36 +1179,36 @@ fn validation_error_pretty_print() {
 
 /// A `--principal-type` or `--resource-type` that the action does not apply to must not be
 /// reported as verified, whether or not the type is declared in the schema.
-#[test]
-fn test_inapplicable_types_are_rejected() {
+#[rstest]
+#[case::undeclared_principal("Ghost", "Thing", "principal type Ghost")]
+#[case::undeclared_resource("Identity", "Ghost", "resource type Ghost")]
+#[case::declared_principal("Account", "Thing", "principal type Account")]
+#[case::declared_resource("Identity", "Account", "resource type Account")]
+fn test_inapplicable_types_are_rejected(
+    #[case] principal: &str,
+    #[case] resource: &str,
+    #[case] expected_error: &str,
+) {
     let schema = write_temp(SAMPLE_SCHEMA);
     let policy = write_temp(PERMIT_ALL);
 
-    for (principal, resource, bad) in [
-        ("Ghost", "Thing", "principal type Ghost"),
-        ("Identity", "Ghost", "resource type Ghost"),
-        // Declared in the schema, but `view` does not apply to them
-        ("Account", "Thing", "principal type Account"),
-        ("Identity", "Account", "resource type Account"),
-    ] {
-        cargo::cargo_bin_cmd!("cedar")
-            .arg("symcc")
-            .arg("--principal-type")
-            .arg(principal)
-            .arg("--action")
-            .arg(r#"Action::"view""#)
-            .arg("--resource-type")
-            .arg(resource)
-            .arg("--schema")
-            .arg(schema.path())
-            .arg("--error-format")
-            .arg("plain")
-            .arg("always-allows")
-            .arg("--policies")
-            .arg(policy.path())
-            .assert()
-            .failure()
-            .stdout(predicates::str::contains("VERIFIED").not())
-            .stderr(predicates::str::contains(bad));
-    }
+    cargo::cargo_bin_cmd!("cedar")
+        .arg("symcc")
+        .arg("--principal-type")
+        .arg(principal)
+        .arg("--action")
+        .arg(r#"Action::"view""#)
+        .arg("--resource-type")
+        .arg(resource)
+        .arg("--schema")
+        .arg(schema.path())
+        .arg("--error-format")
+        .arg("plain")
+        .arg("always-allows")
+        .arg("--policies")
+        .arg(policy.path())
+        .assert()
+        .failure()
+        .stdout(predicates::str::contains("VERIFIED").not())
+        .stderr(predicates::str::contains(expected_error));
 }
