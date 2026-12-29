@@ -153,7 +153,7 @@ impl<'a> TypeEncoder<'a> {
 
     fn for_schema(schema: &'a validator::ValidatorSchema) -> Self {
         Self {
-            shared: types::SharedRecords::of_schema(schema),
+            shared: types::SharedRecords::of_schema(schema, false, false),
             ..Self::inline()
         }
     }

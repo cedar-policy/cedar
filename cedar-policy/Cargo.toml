@@ -11,12 +11,12 @@ homepage.workspace = true
 repository = "https://github.com/cedar-policy/cedar"
 
 [dependencies]
-cedar-policy-core = { version = "=4.15.0", path = "../cedar-policy-core" }
-cedar-policy-formatter = { version = "=4.15.0", path = "../cedar-policy-formatter" }
+cedar-policy-core = { version = "=4.16.0", path = "../cedar-policy-core" }
+cedar-policy-formatter = { version = "=4.16.0", path = "../cedar-policy-formatter" }
 ref-cast = "1.0"
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
-itertools = "0.15"
+itertools = "0.16"
 miette = "7.6.0"
 thiserror = "2.0"
 smol_str = { version = "0.3", features = ["serde"] }
@@ -61,12 +61,9 @@ experimental = [
     "deprecated-schema-compat",
     "tpe",
 ]
-entity-manifest = ["cedar-policy-core/entity-manifest"]
-partial-eval = ["cedar-policy-core/partial-eval"]
-permissive-validate = []
-partial-validate = ["cedar-policy-core/partial-validate"]
 protobufs = ["dep:nonempty", "dep:prost", "dep:prost-build"]
 wasm = ["tsify", "wasm-bindgen"]
+tpe = ["cedar-policy-core/tpe"]
 tolerant-ast = [
     "cedar-policy-core/tolerant-ast",
     "cedar-policy-formatter/tolerant-ast",
@@ -76,7 +73,11 @@ extended-schema = ["cedar-policy-core/extended-schema"]
 # parsing behavior. API is stable, but hopefully will be removed in a future
 # release.
 deprecated-schema-compat = []
-tpe = ["cedar-policy-core/tpe"]
+# The 4 features below are being deprecated.
+entity-manifest = ["cedar-policy-core/entity-manifest"]
+partial-eval = ["cedar-policy-core/partial-eval"]
+permissive-validate = []
+partial-validate = ["cedar-policy-core/partial-validate"]
 
 [dev-dependencies]
 miette = { version = "7.6.0", features = ["fancy"] }
@@ -85,7 +86,7 @@ similar-asserts = "2.0.0"
 criterion = "0.8"
 globset = "0.4"
 insta = { version = "1.47.2", features = ["glob", "json"] }
-cedar-policy-core = { version = "=4.15.0", features = [
+cedar-policy-core = { version = "=4.16.0", features = [
     "test-util",
 ], path = "../cedar-policy-core" }
 # NON-CRYPTOGRAPHIC random number generators

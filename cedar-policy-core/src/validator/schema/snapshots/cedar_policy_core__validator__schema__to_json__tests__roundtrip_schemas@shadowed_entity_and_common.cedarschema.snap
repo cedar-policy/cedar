@@ -3,6 +3,12 @@ source: cedar-policy-core/src/validator/schema/to_json.rs
 expression: roundtrip_result
 input_file: cedar-policy/src/ffi/test_schemas/shadowed_entity_and_common.cedarschema
 ---
+type _S0 = {
+  city: __cedar::String,
+  street: __cedar::String,
+  zipcode: __cedar::String
+};
+
 entity Address = {
   e_city: __cedar::String,
   e_street: __cedar::String,
@@ -11,21 +17,13 @@ entity Address = {
 
 entity User = {
   active: __cedar::Bool,
-  address: {
-    city: __cedar::String,
-    street: __cedar::String,
-    zipcode: __cedar::String
-  }
+  address: _S0
 };
 
 action "updateContact" appliesTo {
   principal: [User],
   resource: [User],
   context: {
-    addy: {
-      city: __cedar::String,
-      street: __cedar::String,
-      zipcode: __cedar::String
-    }
+    addy: _S0
   }
 };

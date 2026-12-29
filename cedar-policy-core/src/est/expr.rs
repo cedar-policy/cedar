@@ -1547,19 +1547,11 @@ fn display_cedarvaluejson(
                     None
                 }
             });
-            match style {
-                Some(ast::CallStyle::MethodStyle) => {
-                    #[expect(
-                        clippy::indexing_slicing,
-                        reason = "method-style calls must have more than one argument"
-                    )]
-                    display_cedarvaluejson(f, &args[0], n)?;
+            match (style, args.as_slice()) {
+                (Some(ast::CallStyle::MethodStyle), [receiver, rest @ ..]) => {
+                    display_cedarvaluejson(f, receiver, n)?;
                     write!(f, ".{ext_fn}(")?;
-                    #[expect(
-                        clippy::indexing_slicing,
-                        reason = "method-style calls must have more than one argument"
-                    )]
-                    match &args[1..] {
+                    match rest {
                         [] => {}
                         [args @ .., last] => {
                             for arg in args {
@@ -1571,7 +1563,10 @@ fn display_cedarvaluejson(
                     }
                     write!(f, ")")
                 }
-                Some(ast::CallStyle::FunctionStyle) | None => {
+                // A method-style call with no arguments has no receiver, so it is
+                // printed in function style.
+                (Some(ast::CallStyle::MethodStyle), [])
+                | (Some(ast::CallStyle::FunctionStyle) | None, _) => {
                     write!(f, "{ext_fn}(")?;
                     match &args[..] {
                         [] => {}
@@ -2093,6 +2088,21 @@ mod test {
         );
         assert_eq!(BoundedToString::to_string(&expr, Some(1)), r#"{a: 12, ..}"#);
         assert_eq!(BoundedToString::to_string(&expr, Some(0)), r#"{..}"#);
+    }
+
+    #[test]
+    #[cfg(feature = "ipaddr")]
+    fn display_method_style_extn_escape() {
+        let expr: Expr = serde_json::from_value(serde_json::json!({"Value": {"__extn": {
+            "fn": "isIpv4", "args": [{"__extn": {"fn": "ip", "arg": "1.2.3.4"}}]
+        }}}))
+        .unwrap();
+        assert_eq!(format!("{expr}"), r#"ip("1.2.3.4").isIpv4()"#);
+        let expr: Expr = serde_json::from_value(
+            serde_json::json!({"Value": {"__extn": {"fn": "isIpv4", "args": []}}}),
+        )
+        .unwrap();
+        assert_eq!(format!("{expr}"), "isIpv4()");
     }
 
     #[test]

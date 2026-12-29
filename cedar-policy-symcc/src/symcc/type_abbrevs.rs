@@ -146,14 +146,15 @@ impl PartialOrd for OrdPatternElem {
     }
 }
 
+/// Matches `PatElem.lt` in the Lean model, where `.star < .justChar _`.
 impl Ord for OrdPatternElem {
     fn cmp(&self, other: &Self) -> Ordering {
         use cedar_policy_core::ast::PatternElem;
         match (self.0, other.0) {
             (PatternElem::Char(c1), PatternElem::Char(c2)) => c1.cmp(&c2),
             (PatternElem::Wildcard, PatternElem::Wildcard) => Ordering::Equal,
-            (PatternElem::Char(_), PatternElem::Wildcard) => Ordering::Less,
-            (PatternElem::Wildcard, PatternElem::Char(_)) => Ordering::Greater,
+            (PatternElem::Wildcard, PatternElem::Char(_)) => Ordering::Less,
+            (PatternElem::Char(_), PatternElem::Wildcard) => Ordering::Greater,
         }
     }
 }

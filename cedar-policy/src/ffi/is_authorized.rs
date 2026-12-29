@@ -603,13 +603,18 @@ pub struct AuthorizationCall {
     context: Context,
     /// Optional schema.
     /// If present, this will inform the parsing: for instance, it will allow
-    /// `__entity` and `__extn` escapes to be implicit, and it will error if
-    /// attributes have the wrong types (e.g., string instead of integer).
+    /// `__entity` and `__extn` escapes to be implicit. Parsing `entities` fails
+    /// if an entity does not conform to the schema (e.g., an attribute is a
+    /// string instead of an integer). Parsing `context` does not fully check the
+    /// types of its attributes; request validation checks them (see
+    /// `validateRequest`).
     #[cfg_attr(feature = "wasm", tsify(optional, type = "Schema"))]
     schema: Option<Schema>,
     /// If this is `true` and a schema is provided, perform request validation.
-    /// If this is `false`, the schema will only be used for schema-based
-    /// parsing of `context`, and not for request validation.
+    /// If this is `false`, the schema is still used to parse `context` and
+    /// `entities` (and `entities` are still checked against it), but the request
+    /// is not validated, so the types of `context` attributes are not fully
+    /// checked.
     /// If a schema is not provided, this option has no effect.
     #[serde(default = "constant_true")]
     validate_request: bool,
@@ -636,13 +641,18 @@ pub struct StatefulAuthorizationCall {
     context: Context,
     /// Optional name of preparsed schema.
     /// If present, this will inform the parsing: for instance, it will allow
-    /// `__entity` and `__extn` escapes to be implicit, and it will error if
-    /// attributes have the wrong types (e.g., string instead of integer).
+    /// `__entity` and `__extn` escapes to be implicit. Parsing `entities` fails
+    /// if an entity does not conform to the schema (e.g., an attribute is a
+    /// string instead of an integer). Parsing `context` does not fully check the
+    /// types of its attributes; request validation checks them (see
+    /// `validateRequest`).
     #[cfg_attr(feature = "wasm", tsify(optional, type = "string"))]
     preparsed_schema_name: Option<String>,
     /// If this is `true` and a schema is provided, perform request validation.
-    /// If this is `false`, the schema will only be used for schema-based
-    /// parsing of `context`, and not for request validation.
+    /// If this is `false`, the schema is still used to parse `context` and
+    /// `entities` (and `entities` are still checked against it), but the request
+    /// is not validated, so the types of `context` attributes are not fully
+    /// checked.
     /// If a schema is not provided, this option has no effect.
     #[serde(default = "constant_true")]
     validate_request: bool,
@@ -670,13 +680,20 @@ pub struct PartialAuthorizationCall {
     context: Context,
     /// Optional schema.
     /// If present, this will inform the parsing: for instance, it will allow
-    /// `__entity` and `__extn` escapes to be implicit, and it will error if
-    /// attributes have the wrong types (e.g., string instead of integer).
+    /// `__entity` and `__extn` escapes to be implicit. Parsing `entities` fails
+    /// if an entity does not conform to the schema (e.g., an attribute is a
+    /// string instead of an integer). Parsing `context` does not fully check the
+    /// types of its attributes; request validation checks them (see
+    /// `validateRequest`).
+    /// If `action` is empty, `context` is parsed without the schema and request
+    /// validation does not check it.
     #[cfg_attr(feature = "wasm", tsify(optional, type = "Schema"))]
     schema: Option<Schema>,
     /// If this is `true` and a schema is provided, perform request validation.
-    /// If this is `false`, the schema will only be used for schema-based
-    /// parsing of `context`, and not for request validation.
+    /// If this is `false`, the schema is still used to parse `context` (when
+    /// `action` is given) and `entities` (and `entities` are still checked
+    /// against it), but the request is not validated, so the types of
+    /// `context` attributes are not fully checked.
     /// If a schema is not provided, this option has no effect.
     #[serde(default = "constant_true")]
     validate_request: bool,

@@ -531,9 +531,9 @@ enum DateTimeParseError {
     #[error("invalid millisecond and/or offset pattern")]
     #[help("A valid datetime should end with Z|.SSSZ|(+|-)hhmm|.SSS(+|-)hhmm")]
     InvalidMSOffsetPattern,
-    #[error("invalid offset range: {}{}", ._0.0, ._0.1)]
+    #[error("invalid offset range: {0}")]
     #[help("A valid offset hour range should be [0,24) and minute range should be [0, 60)")]
-    InvalidOffset((u32, u32)),
+    InvalidOffset(SmolStr),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -665,7 +665,7 @@ fn parse_datetime(s: &str) -> Result<NaiveDateTime, DateTimeParseError> {
             )]
             Ok(TimeDelta::new(-offset_in_secs, 0).unwrap())
         } else {
-            Err(DateTimeParseError::InvalidOffset((offset_hour, offset_min)))
+            Err(DateTimeParseError::InvalidOffset(captures[4].into()))
         }
     } else {
         Ok(TimeDelta::default())
@@ -972,15 +972,31 @@ mod tests {
         );
         assert_matches!(
             parse_datetime("2016-12-31T00:00:00+1160"),
-            Err(DateTimeParseError::InvalidOffset((11, 60)))
+            Err(DateTimeParseError::InvalidOffset(s)) if s == "+1160"
         );
         assert_matches!(
             parse_datetime("2016-12-31T00:00:00+1199"),
-            Err(DateTimeParseError::InvalidOffset((11, 99)))
+            Err(DateTimeParseError::InvalidOffset(s)) if s == "+1199"
         );
         assert_matches!(
             parse_datetime("2016-12-31T00:00:00+2400"),
-            Err(DateTimeParseError::InvalidOffset((24, 0)))
+            Err(DateTimeParseError::InvalidOffset(s)) if s == "+2400"
+        );
+    }
+
+    #[test]
+    fn invalid_offset_error_shows_offset() {
+        assert_eq!(
+            parse_datetime("2016-12-31T00:00:00-0960")
+                .unwrap_err()
+                .to_string(),
+            "invalid offset range: -0960"
+        );
+        assert_eq!(
+            parse_datetime("2016-12-31T00:00:00+0099")
+                .unwrap_err()
+                .to_string(),
+            "invalid offset range: +0099"
         );
     }
 

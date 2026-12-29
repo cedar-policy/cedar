@@ -2140,7 +2140,18 @@ impl<'de, N: Deserialize<'de> + From<RawName>> TypeVisitor<N> {
                                 },
                                 loc: None,
                             }),
-                            None => Err(serde::de::Error::missing_field(Name.as_str())),
+                            // Without `name`, this is a reference to a common type named
+                            // `EntityOrCommon`, as serialized by `Type::CommonTypeRef`
+                            None => Ok(Type::CommonTypeRef {
+                                type_name: N::from(RawName::from_normalized_str(s).map_err(
+                                    |err| {
+                                        serde::de::Error::custom(format!(
+                                            "invalid common type `{s}`: {err}"
+                                        ))
+                                    },
+                                )?),
+                                loc: None,
+                            }),
                         }
                     }
                     "Extension" => {
@@ -2318,9 +2329,9 @@ pub enum TypeVariant<N> {
         ///   JSON syntax, use `{ "type": "EntityOrCommon", "name": "foo" }`.
         ///   This ser/de as `Type::Type(TypeVariant::EntityOrCommon`.
         ///
-        /// You can still use `{ "type": "Entity" }` alone (no `"name"` key) to
-        /// indicate a common type named `Entity`, and likewise for
-        /// `EntityOrCommon`.
+        /// You can still use `{ "type": "EntityOrCommon" }` alone (no `"name"`
+        /// key) to indicate a common type named `EntityOrCommon`. (`Entity` is
+        /// not a valid common type name.)
         #[serde(rename = "name")]
         type_name: N,
     },
@@ -3674,6 +3685,19 @@ mod test_json_roundtrip {
     #[test]
     fn empty_namespace() {
         let fragment = Fragment(BTreeMap::from([(None, NamespaceDefinition::new([], []))]));
+        roundtrip(&fragment);
+    }
+
+    #[test]
+    fn context_common_type_named_entity_or_common() {
+        // `context: EntityOrCommon` serializes as `{"type": "EntityOrCommon"}`
+        let (fragment, _) = Fragment::from_cedarschema_str(
+            r#"type EntityOrCommon = { x: Long };
+            entity A;
+            action a appliesTo { principal: A, resource: A, context: EntityOrCommon };"#,
+            Extensions::all_available(),
+        )
+        .unwrap();
         roundtrip(&fragment);
     }
 

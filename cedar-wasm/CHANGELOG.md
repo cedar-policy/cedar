@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 4.16.0
+
 ### Added
 
 - `checkParsePolicySetJsonStr`, `checkParseSchemaJsonStr`, `checkParseEntitiesJsonStr` and `checkParseContextJsonStr` bindings, which take JSON strings as input and report the location of errors in the JSON syntax. (#1317)

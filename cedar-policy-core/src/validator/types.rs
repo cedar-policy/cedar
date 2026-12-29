@@ -1544,30 +1544,37 @@ impl std::fmt::Debug for RecordId<'_> {
     }
 }
 
-/// The record types reachable from two or more places in a schema, compared by
-/// address.
-/// Structurally equal records in different `Arc`s are not shared.
-/// Entity attribute maps and action context are roots, so the entity/context
-/// "record" type is not counted, only records nested in them.
+/// The record types that a writer (protobuf, JSON) should write once and refer
+/// to elsewhere: those reachable from two or more places in a schema, compared
+/// by address. Structurally equal records in different `Arc`s are not shared.
+/// Entity shapes and action contexts are nodes like any other record if the
+/// format can refer to them. Otherwise they are written in place in each
+/// declaration, so the edges out of them are counted once per declaration.
 #[derive(Debug, Default)]
 pub struct SharedRecords<'a> {
     in_degree: HashMap<RecordId<'a>, usize>,
 }
 
 impl<'a> SharedRecords<'a> {
-    /// Count the references to each record type in `schema`.
-    pub fn of_schema(schema: &'a ValidatorSchema) -> Self {
+    /// Counts the references to each record type in `schema`. The flags say
+    /// whether the output format refers to entity shapes and action contexts
+    /// by name.
+    pub fn of_schema(
+        schema: &'a ValidatorSchema,
+        shapes_by_ref: bool,
+        contexts_by_ref: bool,
+    ) -> Self {
         let mut vis = HashSet::<RecordId<'a>>::new();
         let mut shared = Self::default();
         for ety in schema.entity_types() {
-            shared.add_children(&mut vis, ety.attributes());
+            shared.add_root(&mut vis, ety.attributes(), shapes_by_ref);
             if let Some(tags) = ety.tag_type() {
                 shared.add_type(&mut vis, tags);
             }
         }
         for action in schema.action_ids() {
             if let Some(Type::Record { attrs, .. }) = action.context() {
-                shared.add_children(&mut vis, attrs);
+                shared.add_root(&mut vis, attrs, contexts_by_ref);
             }
         }
         shared
@@ -1576,6 +1583,16 @@ impl<'a> SharedRecords<'a> {
     /// Whether `attrs` is referenced from two or more places.
     pub fn is_shared(&self, attrs: &'a Attributes) -> bool {
         self.in_degree.get(&attrs.id()).is_some_and(|x| *x >= 2)
+    }
+
+    /// Counts the references from `attrs`, an entity shape or an action
+    /// context. The record itself is counted only if `by_ref`.
+    fn add_root(&mut self, vis: &mut HashSet<RecordId<'a>>, attrs: &'a Attributes, by_ref: bool) {
+        if by_ref {
+            self.add_record(vis, attrs);
+        } else {
+            self.add_children(vis, attrs);
+        }
     }
 
     fn add_children(&mut self, vis: &mut HashSet<RecordId<'a>>, attrs: &'a Attributes) {

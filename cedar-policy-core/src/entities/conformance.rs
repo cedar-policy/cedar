@@ -352,10 +352,10 @@ pub fn typecheck_value_against_schematype(
 }
 
 /// Check whether the given `RestrictedExpr` is a valid instance of
-/// `SchemaType`.  We do not have type information for unknowns, so this
-/// function liberally treats unknowns as implementing any schema type.  If the
-/// typecheck passes, return `Ok(())`.  If the typecheck fails, return an
-/// appropriate `Err`.
+/// `SchemaType`.  With the `partial-eval` feature this function liberally treats unknowns as
+/// implementing any schema type.  Without the `partial-eval` feature, an
+/// unknown anywhere in `expr` fails the typecheck. If the typecheck passes,
+/// return `Ok(())`.  If the typecheck fails, return an appropriate `Err`.
 pub fn typecheck_restricted_expr_against_schematype(
     expr: BorrowedRestrictedExpr<'_>,
     expected_ty: &SchemaType,
@@ -371,11 +371,20 @@ pub fn typecheck_restricted_expr_against_schematype(
         .into())
     };
 
+    // Without the `partial-eval` feature, it is not a valid value of any type.
+    // The actual type is reported as `None`.
+    #[cfg(not(feature = "partial-eval"))]
+    let contains_unknown_err =
+        || Err(TypeMismatchError::type_mismatch(expected_ty.clone(), None, expr.to_owned()).into());
+
     match expr.expr_kind() {
+        #[cfg(not(feature = "partial-eval"))]
+        ExprKind::Unknown(_) => return contains_unknown_err(),
         // Check for `unknowns`.  Unless explicitly annotated, we don't have the
         // information to know whether the unknown value matches the expected type.
         // For now we consider this as passing -- we can't really report a type
         // error <https://github.com/cedar-policy/cedar/issues/418>.
+        #[cfg(feature = "partial-eval")]
         ExprKind::Unknown(u) => match u.type_annotation.clone().and_then(SchemaType::from_ty) {
             Some(ty) => {
                 if &ty == expected_ty {
@@ -391,6 +400,11 @@ pub fn typecheck_restricted_expr_against_schematype(
         // Checking the return type here before matching on the expected type lets
         // us handle extension functions that return, e.g., bool and not an extension type.
         ExprKind::ExtensionFunctionApp { fn_name, .. } => {
+            // An unknown argument (e.g., `decimal(unknown("x"))`) must be rejected here.
+            #[cfg(not(feature = "partial-eval"))]
+            if expr.unknowns().next().is_some() {
+                return contains_unknown_err();
+            }
             return match extensions.func(fn_name)?.return_type() {
                 None => {
                     // This is actually another `unknown` case. The return type
@@ -551,6 +565,51 @@ mod test_typecheck {
 
     use super::typecheck_restricted_expr_against_schematype;
 
+    /// Without `partial-eval`, an unknown fails the typecheck wherever it
+    /// appears, including as an extension function argument.
+    #[cfg(not(feature = "partial-eval"))]
+    #[test]
+    fn unknown_requires_partial_eval() {
+        let unknown = || Expr::unknown(Unknown::new_untyped("foo"));
+        let decimal_ty = || SchemaType::Extension {
+            name: "decimal".parse().unwrap(),
+        };
+        let cases = [
+            (unknown(), SchemaType::Bool, r#"unknown("foo")"#, "bool"),
+            (
+                Expr::set([unknown()]),
+                SchemaType::Set {
+                    element_ty: Box::new(SchemaType::Long),
+                },
+                r#"unknown("foo")"#,
+                "long",
+            ),
+            (
+                Expr::call_extension_fn("decimal".parse().unwrap(), vec![unknown()]),
+                decimal_ty(),
+                r#"decimal(unknown("foo"))"#,
+                "decimal",
+            ),
+        ];
+        for (expr, expected_ty, shown, shown_ty) in cases {
+            assert_matches!(
+                typecheck_restricted_expr_against_schematype(
+                    BorrowedRestrictedExpr::new(&expr).unwrap(),
+                    &expected_ty,
+                    Extensions::all_available(),
+                ),
+                Err(e@TypecheckError::TypeMismatch(_)) => {
+                    expect_err(
+                        "",
+                        &Report::new(e),
+                        &ExpectedErrorMessageBuilder::error(&format!("type mismatch: value was expected to have type {shown_ty}, but it does not: `{shown}`")).build()
+                    );
+                }
+            );
+        }
+    }
+
+    #[cfg(feature = "partial-eval")]
     #[test]
     fn unknown() {
         typecheck_restricted_expr_against_schematype(

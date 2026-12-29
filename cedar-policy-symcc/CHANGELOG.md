@@ -7,10 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Bitvector literals (`#b`/`#x`) wider than 128 bits in solver models are now decoded exactly instead of being rejected or decoded to a wrong value.
+
+## [0.10.0] - 2026-12-16
+
 ### Changed
 
 - **BREAKING**: `DatetimeError::ChronoParseError` now wraps the `ParseError` type from the copy of `chrono`
   vendored in `cedar-policy-core`.
+
 ## [0.9.1] - 2026-11-25
 
 Cedar Language Version: 4.7
