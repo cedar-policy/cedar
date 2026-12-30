@@ -25,7 +25,9 @@ use std::path::Path;
 
 use cedar_policy::*;
 
-use crate::{load_entities, CedarExitCode, OptionalSchemaArgs, PoliciesArgs, RequestJSON};
+use crate::{
+    load_entities, CedarExitCode, EntitiesFormat, OptionalSchemaArgs, PoliciesArgs, RequestJSON,
+};
 
 #[derive(Args, Debug)]
 pub struct RunTestsArgs {
@@ -322,7 +324,7 @@ impl<'de, 'a> DeserializeSeed<'de> for CheckedTestCaseSeed<'a> {
                 )));
             }
 
-            load_entities(canonical_path, self.schema).map_err(|e| {
+            load_entities(canonical_path, EntitiesFormat::Json, self.schema).map_err(|e| {
                 serde::de::Error::custom(format!(
                     "failed to load entities from file `{}`: {e}",
                     entities_file

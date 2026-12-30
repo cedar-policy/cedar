@@ -60,6 +60,7 @@ experimental = [
     "extended-schema",
     "deprecated-schema-compat",
     "tpe",
+    "cedar-entity-syntax",
 ]
 protobufs = ["dep:nonempty", "dep:prost", "dep:prost-build"]
 wasm = ["tsify", "wasm-bindgen"]
@@ -73,6 +74,7 @@ extended-schema = ["cedar-policy-core/extended-schema"]
 # parsing behavior. API is stable, but hopefully will be removed in a future
 # release.
 deprecated-schema-compat = []
+cedar-entity-syntax = ["cedar-policy-core/cedar-entity-syntax"]
 # The 4 features below are being deprecated.
 entity-manifest = ["cedar-policy-core/entity-manifest"]
 partial-eval = ["cedar-policy-core/partial-eval"]
