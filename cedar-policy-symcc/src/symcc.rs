@@ -680,8 +680,7 @@ pub fn well_typed_policy(
     schema: &Schema,
 ) -> Result<Policy> {
     schema.as_ref().check_complete()?;
-    let env = to_validator_request_env(env, schema.as_ref())
-        .ok_or_else(|| Error::ActionNotInSchema(env.action().to_string()))?;
+    let env = to_validator_request_env(env, schema.as_ref())?;
     well_typed_policy_inner(policy, &env, schema)
 }
 
@@ -753,8 +752,7 @@ pub fn well_typed_policies(
         )
         .into());
     }
-    let env = to_validator_request_env(env, schema.as_ref())
-        .ok_or_else(|| Error::ActionNotInSchema(env.action().to_string()))?;
+    let env = to_validator_request_env(env, schema.as_ref())?;
     let typed_policies: Result<Vec<Policy>> = policies
         .static_policies()
         .map(|p| well_typed_policy_inner(p, &env, schema))

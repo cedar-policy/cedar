@@ -7,8 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **BREAKING**: `err::Error` has two new variants, `PrincipalTypeNotApplicable` and `ResourceTypeNotApplicable` (#2800).
+
 ### Fixed
 
+- A `RequestEnv` whose principal or resource type is not in the action's `appliesTo` is now rejected with an error, instead of being verified or producing counterexamples that do not conform to the schema (#2800).
 - Bitvector literals (`#b`/`#x`) wider than 128 bits in solver models are now decoded exactly instead of being rejected or decoded to a wrong value.
 
 ## [0.10.0] - 2026-12-16

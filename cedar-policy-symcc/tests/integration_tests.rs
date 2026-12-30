@@ -2643,6 +2643,54 @@ fn compiled_schema_sym_env_rejects_unknown_action() {
     );
 }
 
+/// Every entry point that takes a request env must reject one whose principal or
+/// resource type the action does not apply to, whether the type is declared or not.
+/// Otherwise properties are "verified" for requests that cannot exist.
+#[test]
+fn inapplicable_request_env_is_rejected() {
+    use cedar_policy_symcc::{err::Error, CompiledPolicy};
+
+    let (schema, _) = Schema::from_cedarschema_str(
+        r#"
+        entity User, Admin, Photo;
+        action view appliesTo { principal: [User], resource: [Photo] };
+        "#,
+    )
+    .unwrap();
+    let compiled_schema = CompiledSchema::new(&schema).unwrap();
+    let policy = Policy::parse(None, "permit(principal, action, resource);").unwrap();
+    let pset = PolicySet::from_policies([policy.clone()]).unwrap();
+    let errors = |principal: &str, resource: &str| {
+        let env = utils::req_env_from_strs(principal, "Action::\"view\"", resource);
+        [
+            SymEnv::new(&schema, &env).err(),
+            compiled_schema.sym_env(&env).err(),
+            CompiledPolicy::compile(&policy, &env, &compiled_schema).err(),
+            CompiledPolicySet::compile(&pset, &env, &compiled_schema).err(),
+        ]
+    };
+
+    for err in errors("User", "Photo") {
+        assert!(err.is_none(), "expected no error, got {err:?}");
+    }
+    for principal in ["Admin", "Ghost"] {
+        for err in errors(principal, "Photo") {
+            assert!(
+                matches!(&err, Some(Error::PrincipalTypeNotApplicable { principal_type, .. }) if principal_type == principal),
+                "expected PrincipalTypeNotApplicable for {principal}, got {err:?}"
+            );
+        }
+    }
+    for resource in ["Admin", "Ghost"] {
+        for err in errors("User", resource) {
+            assert!(
+                matches!(&err, Some(Error::ResourceTypeNotApplicable { resource_type, .. }) if resource_type == resource),
+                "expected ResourceTypeNotApplicable for {resource}, got {err:?}"
+            );
+        }
+    }
+}
+
 mod bool_tags {
     use cedar_policy::Validator;
     use cedar_policy_symcc::solver::LocalSolver;

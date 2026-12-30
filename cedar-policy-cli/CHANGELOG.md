@@ -5,6 +5,10 @@ Changes to the Cedar language, which are likely to affect users of the CLI, are 
 
 ## Unreleased
 
+### Fixed
+
+- `symcc` now reports an error when `--action` does not apply to `--principal-type` or `--resource-type` in the schema, instead of printing `VERIFIED` or a counterexample that does not conform to the schema (#2800).
+
 ## 4.16.0
 
 ### Fixed

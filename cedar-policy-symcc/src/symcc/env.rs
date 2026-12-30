@@ -30,6 +30,7 @@ use super::tags::SymTags;
 use super::term::{Term, TermPrim, TermVar};
 use super::term_type::TermType;
 use super::type_abbrevs::*;
+use crate::err::Error;
 use cedar_policy::{RequestEnv, Schema};
 use cedar_policy_core::validator::ValidatorSchema;
 use cedar_policy_core::validator::{
@@ -461,8 +462,7 @@ impl CompiledSchema {
     // INVARIANT: must produce the same SymEnv as SymEnv::of_env / SymEnv::new.
     // Guarded by test compiled_schema_sym_env_matches_sym_env_new.
     pub fn sym_env(&self, req_env: &RequestEnv) -> crate::err::Result<SymEnv> {
-        let env = Environment::from_request_env(req_env, self.schema.as_ref())
-            .ok_or_else(|| crate::err::Error::ActionNotInSchema(req_env.action().to_string()))?;
+        let env = Environment::from_request_env(req_env, self.schema.as_ref())?;
         Ok(SymEnv {
             request: SymRequest::of_request_type(&env.req_ty)?,
             entities: self.entities.clone(),
@@ -600,18 +600,19 @@ impl<'a> Environment<'a> {
     /// No real counterpart in the Lean; this function maps from
     /// `cedar_policy::RequestEnv` to the `Environment` struct
     ///
-    /// Returns `None` if the `renv` specifies an `action` not found in the `schema`
+    /// Returns an error if `renv` is not an environment of the `schema`; see [`applicable_action`]
     pub fn from_request_env(
         renv: &'a cedar_policy::RequestEnv,
         schema: &'a ValidatorSchema,
-    ) -> Option<Self> {
-        Some(Self {
+    ) -> crate::err::Result<Self> {
+        let action = applicable_action(renv, schema)?;
+        Ok(Self {
             schema,
             req_ty: RequestType {
                 principal: renv.principal(),
                 action: renv.action(),
                 resource: renv.resource(),
-                context: context_attributes(schema.get_action_id(renv.action().as_ref())?).ok()?,
+                context: context_attributes(action)?,
             },
         })
     }
@@ -629,19 +630,49 @@ impl<'a> Environment<'a> {
     }
 }
 
+/// Looks up the action of `env`, checking that it applies to the principal and
+/// resource types of `env`.
+///
+/// Corresponds to the checks in `Schema.environment?` in `Validation/Validator.lean`.
+/// `RequestEnv::new` accepts any types, so this must run before anything relies on
+/// `env` being an environment of the `schema`.
+fn applicable_action<'a>(
+    env: &cedar_policy::RequestEnv,
+    schema: &'a ValidatorSchema,
+) -> crate::err::Result<&'a ValidatorActionId> {
+    let action = schema
+        .get_action_id(env.action().as_ref())
+        .ok_or_else(|| Error::ActionNotInSchema(env.action().to_string()))?;
+    if !action.is_applicable_principal_type(env.principal().as_ref()) {
+        return Err(Error::PrincipalTypeNotApplicable {
+            principal_type: env.principal().to_string(),
+            action: env.action().to_string(),
+        });
+    }
+    if !action.is_applicable_resource_type(env.resource().as_ref()) {
+        return Err(Error::ResourceTypeNotApplicable {
+            resource_type: env.resource().to_string(),
+            action: env.action().to_string(),
+        });
+    }
+    Ok(action)
+}
+
+/// Returns an error if `env` is not an environment of the `schema`; see [`applicable_action`]
 pub fn to_validator_request_env<'a>(
     env: &'a cedar_policy::RequestEnv,
     schema: &'a ValidatorSchema,
-) -> Option<cedar_policy_core::validator::types::RequestEnv<'a>> {
-    let principal = env.principal().as_ref();
-    let resource = env.resource().as_ref();
+) -> crate::err::Result<cedar_policy_core::validator::types::RequestEnv<'a>> {
+    applicable_action(env, schema)?;
     let action = env.action().as_ref();
-    let context_type = schema.context_type(action);
-    context_type.map(
-        |context| cedar_policy_core::validator::types::RequestEnv::DeclaredAction {
-            principal,
+    let context = schema
+        .context_type(action)
+        .ok_or_else(|| Error::ActionNotInSchema(env.action().to_string()))?;
+    Ok(
+        cedar_policy_core::validator::types::RequestEnv::DeclaredAction {
+            principal: env.principal().as_ref(),
             action,
-            resource,
+            resource: env.resource().as_ref(),
             context,
             principal_slot: None,
             resource_slot: None,
