@@ -252,6 +252,8 @@ impl PolicySet {
     /// Merges this `PolicySet` with another `PolicySet`.
     /// This `PolicySet` is modified while the other `PolicySet`
     /// remains unchanged.
+    /// Equal policies and templates with the same id retain their original
+    /// source locations and positions in this set.
     ///
     /// The flag `rename_duplicates` controls the expected behavior
     /// when a `PolicyID` in this and the other `PolicySet` conflict.
@@ -304,7 +306,9 @@ impl PolicySet {
             }
         }
         // either there are no conflicting policy ids
-        // or we should rename conflicting policy ids (using renaming) to avoid conflicting policy ids
+        // or we should rename conflicting policy ids (using renaming) to avoid conflicting policy ids.
+        // Keep existing entries when ids are not renamed so equal templates and policies
+        // retain their original source locations and positions.
         for (pid, other_template) in &other.templates {
             if let Some(new_pid) = renaming.get(pid) {
                 self.templates.insert(
@@ -312,15 +316,19 @@ impl PolicySet {
                     Arc::new(other_template.new_id(new_pid.clone())),
                 );
             } else {
-                self.templates.insert(pid.clone(), other_template.clone());
+                self.templates
+                    .entry(pid.clone())
+                    .or_insert_with(|| other_template.clone());
             }
         }
         for (pid, other_policy) in &other.links {
             // First update this policy's id. We need to do this for static and linked policies.
             let (new_pid, other_policy) = if let Some(new_pid) = renaming.get(pid) {
                 (new_pid.clone(), other_policy.new_id(new_pid.clone()))
-            } else {
+            } else if !self.links.contains_key(pid) {
                 (pid.clone(), other_policy.clone())
+            } else {
+                continue;
             };
             // Now update the id of the referenced template if this is a link.
             // If it's static, then we updated this already by updating the
@@ -694,6 +702,31 @@ mod test {
 
     use similar_asserts::assert_eq;
     use std::collections::HashMap;
+
+    #[test]
+    fn merging_equal_entries_keeps_order_and_source_locations() {
+        let mut set = parser::parse_policyset(
+            "// original\npermit(principal, action, resource);
+             permit(principal == ?principal, action, resource);
+             forbid(principal, action, resource);",
+        )
+        .unwrap();
+        let other = parser::parse_policyset(
+            "permit(principal,action,resource);
+             permit(principal == ?principal,action,resource);",
+        )
+        .unwrap();
+        let original = set.clone();
+        assert!(set.merge_policyset(&other, false).unwrap().is_empty());
+        assert!(set
+            .all_templates()
+            .map(|t| (t.id(), t.loc()))
+            .eq(original.all_templates().map(|t| (t.id(), t.loc()))));
+        assert!(set
+            .policies()
+            .map(|p| (p.id(), p.loc()))
+            .eq(original.policies().map(|p| (p.id(), p.loc()))));
+    }
 
     #[test]
     fn link_conflicts() {
