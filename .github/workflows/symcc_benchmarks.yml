@@ -1,0 +1,56 @@
+name: SymCC solver benchmarks
+
+on:
+  pull_request:
+    paths:
+      - '**/*.rs'
+      - '**/Cargo.toml'
+      - 'Cargo.lock'
+      - 'cedar-policy-symcc/tests/data/**'
+      - '.github/workflows/symcc_benchmarks.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+      - name: Compare cvc5 versions on Cedar example policies
+        shell: bash
+        run: |
+          asset=cvc5-Linux-x86_64-static
+          for version in 1.2.1 1.3.1 1.4.2; do
+            dir="$RUNNER_TEMP/cvc5-$version"
+            mkdir -p "$dir"
+            curl --fail --silent --show-error --location --retry 3 \
+              "https://github.com/cvc5/cvc5/releases/download/cvc5-$version/$asset.zip" \
+              --output "$dir/$asset.zip"
+            unzip -q "$dir/$asset.zip" -d "$dir"
+            "$dir/$asset/bin/cvc5" --version | sed -n '1p'
+          done
+
+          cargo test --locked -p cedar-policy-symcc --test cedar_examples --no-run
+
+          # Rotate the run order so each version runs first once.
+          for order in '1.3.1 1.2.1 1.4.2' '1.2.1 1.4.2 1.3.1' '1.4.2 1.3.1 1.2.1'; do
+            read -r -a versions <<< "$order"
+            for version in "${versions[@]}"; do
+              export CVC5="$RUNNER_TEMP/cvc5-$version/$asset/bin/cvc5"
+              /usr/bin/time -f '%e' -a -o "$RUNNER_TEMP/times-$version" \
+                cargo test --locked -p cedar-policy-symcc --test cedar_examples -- --test-threads=1
+            done
+          done
+
+          {
+            echo '| cvc5 | Median end-to-end seconds (3 runs) |'
+            echo '| --- | ---: |'
+            for version in 1.2.1 1.3.1 1.4.2; do
+              median=$(sort -n "$RUNNER_TEMP/times-$version" | sed -n '2p')
+              printf '| %s | %s |\n' "$version" "$median"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
