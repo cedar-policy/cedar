@@ -18,26 +18,30 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use crate::ast::{EntityUIDEntry, RequestSchema};
+use smol_str::SmolStr;
+
+use crate::ast::EntityUIDEntry;
 use crate::entities::conformance::err::InvalidEnumEntityError;
+use crate::entities::SchemaType;
+use crate::tpe::entities::typecheck_partial_record;
 use crate::tpe::err::{
     InconsistentActionError, InconsistentPrincipalEidError, InconsistentPrincipalTypeError,
-    InconsistentResourceEidError, InconsistentResourceTypeError, NoMatchingReqEnvError,
-    RequestConsistencyError,
+    InconsistentResourceEidError, InconsistentResourceTypeError, InvalidPartialContextError,
+    NoMatchingReqEnvError, PartialRequestValidationError, RequestConsistencyError,
 };
+use crate::tpe::value::PartialRecord;
 use crate::validator::request_validation_errors::{
-    UndeclaredPrincipalTypeError, UndeclaredResourceTypeError,
+    InvalidContextError, UndeclaredPrincipalTypeError, UndeclaredResourceTypeError,
 };
 use crate::validator::{
-    types::RequestEnv, RequestValidationError, ValidationMode, ValidatorEntityTypeKind,
-    ValidatorSchema,
+    types::{RequestEnv, Type},
+    CoreSchema, RequestValidationError, ValidationMode, ValidatorEntityTypeKind, ValidatorSchema,
 };
 use crate::{
     ast::{Context, Eid, EntityType, EntityUID, Request, Value},
     entities::conformance::is_valid_enumerated_entity,
     extensions::Extensions,
 };
-use smol_str::SmolStr;
 
 /// Partial EntityUID
 #[derive(Debug, Clone)]
@@ -182,28 +186,55 @@ pub struct PartialRequest {
     /// Resource associated with the request
     resource: PartialEntityUID,
 
-    /// Context associated with the request.
-    /// `None` means that variable will result in a residual for partial evaluation.
-    context: Option<Arc<BTreeMap<SmolStr, Value>>>,
+    /// Context, closed against the action's context type (see [`PartialRecord::close`]).
+    context: PartialRecord,
 }
 
 impl PartialRequest {
     /// Create a well-formed `PartialRequest` (i.e., it conforms to the schema)
+    ///
+    /// Use [`PartialRecord::unknown`] for `context` when nothing is known about it.
     pub fn new(
         principal: PartialEntityUID,
         action: EntityUID,
         resource: PartialEntityUID,
-        context: Option<Arc<BTreeMap<SmolStr, Value>>>,
+        context: PartialRecord,
         schema: &ValidatorSchema,
-    ) -> Result<Self, RequestValidationError> {
-        let req = Self {
+    ) -> Result<Self, PartialRequestValidationError> {
+        let mut req = Self {
             principal,
             action,
             resource,
             context,
         };
         req.validate(schema)?;
+        // The context is valid, so close it against its declared type.
+        if let Some(Type::Record { attrs, .. }) = schema.context_type(&req.action) {
+            req.context = req.context.close(attrs);
+        }
         Ok(req)
+    }
+
+    /// Create a well-formed `PartialRequest` with a concrete `context`, or an unknown one if
+    /// `None`, reporting an invalid context as the concrete request validator would
+    pub fn new_with_concrete_context(
+        principal: PartialEntityUID,
+        action: EntityUID,
+        resource: PartialEntityUID,
+        context: Option<Arc<BTreeMap<SmolStr, Value>>>,
+        schema: &ValidatorSchema,
+    ) -> Result<Self, RequestValidationError> {
+        let partial = context.as_ref().map_or_else(PartialRecord::unknown, |c| {
+            PartialRecord::concrete_context_for_action(c, &action, schema)
+        });
+        Self::new(principal, action, resource, partial, schema).map_err(|e| match e {
+            PartialRequestValidationError::Concrete(e) => e,
+            PartialRequestValidationError::InvalidContext(e) => InvalidContextError {
+                context: Context::Value(context.unwrap_or_default()),
+                action: Arc::new(e.action),
+            }
+            .into(),
+        })
     }
 
     // Find the matching `RequestEnv`
@@ -226,24 +257,55 @@ impl PartialRequest {
     }
 
     // Validate `self` with `schema`
-    pub(crate) fn validate(&self, schema: &ValidatorSchema) -> Result<(), RequestValidationError> {
+    pub(crate) fn validate(
+        &self,
+        schema: &ValidatorSchema,
+    ) -> Result<(), PartialRequestValidationError> {
         // Rejects an external action (RFC 116) as well as an undeclared one.
         let action_id = schema.get_defined_action_id(&self.action)?;
-        action_id.check_principal_type(&self.principal.ty, &self.action.clone().into())?;
-        action_id.check_resource_type(&self.resource.ty, &self.action.clone().into())?;
+        action_id
+            .check_principal_type(&self.principal.ty, &self.action.clone().into())
+            .map_err(RequestValidationError::from)?;
+        action_id
+            .check_resource_type(&self.resource.ty, &self.action.clone().into())
+            .map_err(RequestValidationError::from)?;
         self.principal
             .validate(schema)
             .map_err(|e| e.into_principal_error())?;
         self.resource
             .validate(schema)
             .map_err(|e| e.into_resource_error())?;
-        if let Some(m) = &self.context {
-            schema.validate_context(
-                &Context::Value(m.clone()),
-                &self.action,
-                Extensions::all_available(),
-            )?;
+        // A defined action always has a context type.
+        if let Some(ty) = action_id.context_type() {
+            self.validate_context(&self.context, ty, schema)?;
         }
+        Ok(())
+    }
+
+    /// Validate a partial context against the action's declared context type.
+    fn validate_context(
+        &self,
+        context: &PartialRecord,
+        expected_ty: &Type,
+        schema: &ValidatorSchema,
+    ) -> Result<(), PartialRequestValidationError> {
+        #[expect(
+            clippy::expect_used,
+            reason = "a context type declared in the schema always has a `SchemaType`"
+        )]
+        let schema_ty = SchemaType::try_from(expected_ty.clone())
+            .expect("a context type declared in the schema always has a `SchemaType`");
+        typecheck_partial_record(context, &schema_ty, Extensions::all_available()).map_err(
+            |err| InvalidPartialContextError {
+                action: self.action.clone(),
+                err,
+            },
+        )?;
+
+        // Validate entity UIDs in the known parts of the context
+        context
+            .validate_euids(&CoreSchema::new(schema))
+            .map_err(RequestValidationError::from)?;
         Ok(())
     }
 
@@ -273,10 +335,8 @@ impl PartialRequest {
 
         match &request.context {
             Some(Context::Value(c)) => {
-                if let Some(m) = &self.context {
-                    if c != m {
-                        return Err(RequestConsistencyError::InconsistentContext);
-                    }
+                if !self.context.check_consistency(c.as_ref()) {
+                    return Err(RequestConsistencyError::InconsistentContext);
                 }
             }
             Some(Context::RestrictedResidual { .. }) => {
@@ -314,9 +374,9 @@ impl PartialRequest {
         &self.action
     }
 
-    /// Get the `context` attributes
-    pub fn context_attrs(&self) -> Option<&Arc<BTreeMap<SmolStr, Value>>> {
-        self.context.as_ref()
+    /// Get the `context`
+    pub fn context(&self) -> &PartialRecord {
+        &self.context
     }
 }
 
@@ -325,11 +385,10 @@ mod invalid_requests {
     use std::{collections::BTreeMap, sync::Arc};
 
     use crate::{
-        ast::Value,
+        ast::{EntityUID, Value},
         extensions::Extensions,
         test_utils::{expect_err, ExpectedErrorMessage, ExpectedErrorMessageBuilder},
-        tpe::request::PartialRequest,
-        tpe::test_utils::parse_partial_euid,
+        tpe::{request::PartialRequest, test_utils::parse_partial_euid, value::PartialRecord},
         validator::ValidatorSchema,
     };
 
@@ -367,12 +426,16 @@ mod invalid_requests {
         context: Option<Arc<BTreeMap<smol_str::SmolStr, Value>>>,
         msg: &ExpectedErrorMessage<'_>,
     ) {
+        let action: EntityUID = action.parse().unwrap();
+        let schema = schema();
         let err = PartialRequest::new(
             parse_partial_euid(principal),
-            action.parse().unwrap(),
+            action.clone(),
             parse_partial_euid(resource),
-            context,
-            &schema(),
+            context.map_or_else(PartialRecord::unknown, |c| {
+                PartialRecord::concrete_context_for_action(c.as_ref(), &action, &schema)
+            }),
+            &schema,
         )
         .expect_err("should fail to validate");
         expect_err("", &miette::Report::new(err), msg);
@@ -515,7 +578,28 @@ mod invalid_requests {
             "B",
             Some(Arc::new(BTreeMap::from_iter([("".into(), 1.into())]))),
             &ExpectedErrorMessageBuilder::error(
-                r#"context `{"": 1}` is not valid for `Action::"a"`"#,
+                r#"context is not valid for `Action::"a"`: type mismatch: value was expected to have type `A`, but it actually has type long: `1`"#,
+            )
+            .build(),
+        );
+    }
+
+    #[test]
+    fn invalid_partial_context() {
+        let action: EntityUID = r#"Action::"a""#.parse().unwrap();
+        let err = PartialRequest::new(
+            parse_partial_euid("A"),
+            action,
+            parse_partial_euid("B"),
+            PartialRecord::from_iter([("bogus".into(), crate::tpe::value::AttrState::Absent)]),
+            &schema(),
+        )
+        .expect_err("should fail to validate");
+        expect_err(
+            "",
+            &miette::Report::new(err),
+            &ExpectedErrorMessageBuilder::error(
+                r#"context is not valid for `Action::"a"`: type mismatch: partial record was expected to have type { "" => (required) `A` }, but it states the undeclared attribute `bogus`"#,
             )
             .build(),
         );
@@ -562,12 +646,17 @@ mod inconsistent_requests {
     /// concrete resource `B::"r"`, and context `{foo: 0}`.
     #[track_caller]
     fn request() -> PartialRequest {
-        PartialRequest::new(
+        let Ok(Context::Value(context)) = Context::from_json_value(serde_json::json!({ "foo": 0 }))
+        else {
+            panic!("expected concrete context")
+        };
+        let schema = schema();
+        PartialRequest::new_with_concrete_context(
             parse_partial_euid(r#"A::"p""#),
             r#"Action::"a""#.parse().unwrap(),
             parse_partial_euid(r#"B::"r""#),
-            Some(Arc::new(BTreeMap::from_iter([("foo".into(), 0.into())]))),
-            &schema(),
+            Some(context),
+            &schema,
         )
         .unwrap()
     }
@@ -733,6 +822,119 @@ mod inconsistent_requests {
         expect_inconsistency(
             &concrete,
             "the concrete request's context contains unknowns",
+        );
+    }
+}
+
+#[cfg(test)]
+mod partial_context_euids {
+    use crate::ast::EntityUID;
+    use crate::ast::Value;
+    use crate::extensions::Extensions;
+    use crate::tpe::err::{
+        InvalidPartialContextError, PartialRequestValidationError, PartialTypecheckError,
+    };
+    use crate::tpe::request::PartialRequest;
+    use crate::tpe::test_utils::parse_partial_euid;
+    use crate::tpe::value::{AttrState, PartialRecord};
+    use crate::validator::{RequestValidationError, ValidatorSchema};
+    use cool_asserts::assert_matches;
+    use insta::assert_snapshot;
+    use rstest::rstest;
+
+    fn schema() -> ValidatorSchema {
+        ValidatorSchema::from_cedarschema_str(
+            r#"
+            entity Color enum ["red", "blue"];
+            entity User;
+            entity Doc;
+            action Read appliesTo { principal: User, resource: Doc,
+                                    context: { c: Color, nested: { c: Color } } };
+            "#,
+            Extensions::all_available(),
+        )
+        .unwrap()
+        .0
+    }
+
+    fn bad_color() -> AttrState {
+        let euid: EntityUID = r#"Color::"green""#.parse().unwrap();
+        AttrState::Value(Value::from(euid))
+    }
+
+    fn validate(context: PartialRecord) -> Result<(), PartialRequestValidationError> {
+        let action: EntityUID = r#"Action::"Read""#.parse().unwrap();
+        PartialRequest::new(
+            parse_partial_euid(r#"User::"a""#),
+            action,
+            parse_partial_euid(r#"Doc::"d""#),
+            context,
+            &schema(),
+        )
+        .map(|_| ())
+    }
+
+    /// Euids are validated wherever they are known, including under a record
+    /// whose sibling fields are unknown — an unknown field elsewhere must not
+    /// stop the rest of the context being checked.
+    #[rstest]
+    #[case::top_level(PartialRecord::from_iter([
+        ("c".into(), bad_color()),
+        ("nested".into(), AttrState::Present),
+    ]))]
+    #[case::nested(PartialRecord::from_iter([
+        ("c".into(), AttrState::Present),
+        (
+            "nested".into(),
+            AttrState::PartialRecord(PartialRecord::from_iter([("c".into(), bad_color())])),
+        ),
+    ]))]
+    fn invalid_enum_eid_is_rejected(#[case] context: PartialRecord) {
+        assert_matches!(
+            validate(context),
+            Err(PartialRequestValidationError::Concrete(
+                RequestValidationError::InvalidEnumEntity(_)
+            ))
+        );
+    }
+
+    /// A type error under a record that isn't fully concrete must be reported,
+    /// not panicked on: the concrete error needs a `RestrictedExpr`, which a
+    /// partial value can't be losslessly rendered as.
+    #[test]
+    fn type_error_in_non_concrete_record_is_reported() {
+        let err = |context| {
+            assert_matches!(
+                validate(context),
+                Err(PartialRequestValidationError::InvalidContext(InvalidPartialContextError {
+                    err: PartialTypecheckError::PartialRecord(e),
+                    ..
+                })) => e.to_string()
+            )
+        };
+        // Undeclared attr nested under a record, with an unknown sibling so the
+        // record cannot be rendered concretely.
+        let inner = PartialRecord::from_iter([
+            ("c".into(), AttrState::Present),
+            ("bogus".into(), AttrState::Value(Value::from(1))),
+        ]);
+        let context = PartialRecord::from_iter([
+            ("c".into(), AttrState::Present),
+            ("nested".into(), AttrState::PartialRecord(inner)),
+        ]);
+        assert_snapshot!(
+            err(context),
+            @r#"type mismatch: partial record was expected to have type { "c" => (required) `Color` }, but it states the undeclared attribute `bogus`"#
+        );
+
+        let rec = PartialRecord::from_iter([("x".into(), AttrState::Value(Value::from(1)))]);
+        let context = PartialRecord::from_iter([
+            ("c".into(), AttrState::PartialRecord(rec)),
+            ("nested".into(), AttrState::Present),
+        ]);
+        assert_snapshot!(
+            err(context),
+            @"type mismatch: partial record was expected to have type `Color`, but that type is not a record type"
         );
     }
 }

@@ -605,7 +605,7 @@ pub(super) mod test {
             parse_partial_euid("User"),
             r#"Action::"get""#.parse().unwrap(),
             parse_partial_euid("Document"),
-            None,
+            crate::tpe::value::PartialRecord::unknown(),
             &schema,
         )
         .unwrap();

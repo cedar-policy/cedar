@@ -18,7 +18,6 @@
 
 use thiserror::Error;
 
-use crate::ast::PartialValueToValueError;
 use crate::tpe::err::{EntitiesError, PartialRequestError, TpeError};
 use crate::validator::RequestValidationError;
 
@@ -38,9 +37,6 @@ pub enum BatchedEvalError {
     /// Error when the loaded entities are not valid
     #[error(transparent)]
     Entities(#[from] EntitiesError),
-    /// Error thrown when a entity loader provided entity was partial instead of fully concrete
-    #[error(transparent)]
-    PartialValueToValue(#[from] PartialValueToValueError),
     /// Error when batched evaluation did not converge due to the iteration limit
     #[error(transparent)]
     InsufficientIterations(#[from] InsufficientIterationsError),

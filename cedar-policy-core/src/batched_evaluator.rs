@@ -76,7 +76,7 @@ fn concrete_request_to_partial(
         None => None,
     };
 
-    Ok(PartialRequest::new(
+    Ok(PartialRequest::new_with_concrete_context(
         principal, action, resource, context, schema,
     )?)
 }
@@ -117,31 +117,21 @@ pub fn is_authorized_batched(
                 to_load.insert(uid);
             }
         }
-        // Subtle: missing entities are equivalent empty entities in both normal and partial evaluation.
         let loaded_entities = loader.load_entities(&to_load);
-
-        // check that all requested entities were loaded and return error otherwise
-
         for (id, e_option) in loaded_entities {
             // The loader may return more than was requested, including entities
             // that are already held (the schema's actions): keep the first copy.
             if entities.contains_entity(&id) {
                 continue;
             }
-            match e_option {
-                Some(e) => {
-                    entities.add_entities(
-                        iter::once((id, PartialEntity::try_from(e)?)),
-                        schema,
-                        TCComputation::AssumeAlreadyComputed,
-                    )?;
-                }
-                None => {
-                    entities.add_entity_trusted(
-                        id.clone(),
-                        PartialEntity::try_from(Entity::with_uid(id))?,
-                    )?;
-                }
+            // If the entity isn't loaded we can't insert an empty entity as that would assume that
+            // the entity exists, allowing partial eval to unsoundly reduce `has` and `hasTag` to `true`
+            if let Some(e) = e_option {
+                entities.add_entities(
+                    iter::once((id, PartialEntity::from_entity(e, schema)?)),
+                    schema,
+                    TCComputation::AssumeAlreadyComputed,
+                )?;
             }
         }
 
@@ -243,7 +233,10 @@ mod tests {
             &mut self,
             uids: &HashSet<EntityUID>,
         ) -> HashMap<EntityUID, Option<Entity>> {
-            let mut loaded: HashMap<_, _> = uids.iter().map(|u| (u.clone(), None)).collect();
+            let mut loaded: HashMap<_, _> = uids
+                .iter()
+                .map(|u| (u.clone(), Some(Entity::with_uid(u.clone()))))
+                .collect();
             loaded.extend(
                 self.extra
                     .iter()

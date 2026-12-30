@@ -44,13 +44,13 @@ thread_local!(
     /// Per-thread authorizer instance, initialized on first use
     static AUTHORIZER: Authorizer = Authorizer::new();
     /// Thread-local storage for preparsed policy sets
-    /// RefCell provides interior mutability - allows mutation through immutable references
-    /// from thread_local!.with(), enabling both read (.borrow()) and write (.borrow_mut()) access
+    /// `RefCell` provides interior mutability - allows mutation through immutable references
+    /// from `thread_local!.with()`, enabling both read (`.borrow()`) and write (`.borrow_mut()`) access
     static PREPARSED_POLICY_SETS: std::cell::RefCell<HashMap<String, crate::PolicySet>> =
         std::cell::RefCell::new(HashMap::new());
     /// Thread-local storage for preparsed schemas
-    /// RefCell provides interior mutability - allows mutation through immutable references
-    /// from thread_local!.with(), enabling both read (.borrow()) and write (.borrow_mut()) access
+    /// `RefCell` provides interior mutability - allows mutation through immutable references
+    /// from `thread_local!.with()`, enabling both read (`.borrow()`) and write (`.borrow_mut()`) access
     static PREPARSED_SCHEMAS: std::cell::RefCell<HashMap<String, crate::Schema>> =
         std::cell::RefCell::new(HashMap::new());
 );

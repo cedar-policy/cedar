@@ -48,11 +48,8 @@ jobs:
     permissions:
       contents: read # The scanner reads this repository through the job token
       id-token: write # Trusted publishing to grc.store and the Sigstore signing identity
-      # Declared by the called workflow's report job. GitHub requires it at
-      # startup even though that job is skipped here.
-      security-events: write
-    # grc.store accepts results only from this workflow referenced by its v1 tag.
-    uses: revanite-io/pvtr-publish-results/.github/workflows/publish.yml@v1
+    # grc.store accepts results only from this workflow referenced by its v2 tag.
+    uses: revanite-io/pvtr-publish-results/.github/workflows/publish.yml@v2
     with:
       target: cedar/cedar@${{ needs.version.outputs.version }}
       license: CC0-1.0
