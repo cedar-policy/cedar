@@ -22,6 +22,12 @@ Pre-built `cedar` binaries are attached to each [GitHub release](https://github.
 
 Archives bundle the `cedar` binary, `LICENSE`, `NOTICE`, and `THIRD_PARTY_LICENSES.txt` with sha256 sums; the release page also provides one-line `curl | sh` (POSIX) and `irm | iex` (PowerShell) installer scripts.
 
+If you have [cargo-binstall](https://github.com/cargo-bins/cargo-binstall), you can install the standard `cedar` binary from these releases:
+
+```sh
+cargo binstall cedar-policy-cli
+```
+
 These are default-feature builds. The `tpe` and `symcc` subcommands are in the experimental flavor below; `partially-authorize` and the `--validation-mode permissive`/`partial` flags are not shipped — build from source if you need them.
 
 ### Experimental flavor
