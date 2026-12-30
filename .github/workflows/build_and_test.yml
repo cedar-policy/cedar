@@ -166,9 +166,6 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: update llvm (macOS)
-        if: ${{ matrix.os  == 'macos-15-intel' }}
-        run: brew install llvm && echo "/usr/local/opt/llvm/bin" >> $GITHUB_PATH
       - name: update llvm (macOSarm64)
         if: ${{ matrix.os  == 'macos-latest' }}
         run: brew install llvm && echo "/opt/homebrew/opt/llvm/bin" >> $GITHUB_PATH
