@@ -51,7 +51,9 @@ type JsonMap = BTreeMap<SmolStr, JsonValueWithNoDuplicateKeys>;
 
 /// A single partial entity
 ///
-/// The same JSON format as a concrete entity, but any value may instead be a `partial` marker
+/// The same JSON format as a concrete entity, but any value may instead be a `partial` marker.
+/// Unlike for a concrete entity, the tags are open by default: a tag that `tags` does not list is
+/// unknown rather than absent.
 #[serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct EntityJson {
