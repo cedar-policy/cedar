@@ -171,26 +171,32 @@ pub fn add_comment<'src>(
     leading_comment_doc.append(d).append(trailing_comment_doc)
 }
 
-/// Remove empty lines from the input string, ignoring the first and last lines.
-/// (Because of how this function is used in `remove_empty_lines`, the first and
-/// last lines may include important spacing information.) This will remove empty
-/// lines  _everywhere_, including in places where that may not be desired
-/// (e.g., in string literals).
+/// Remove empty lines from `s`, a piece of text that contains no string literals
+/// or comments.
+///
+/// `remove_empty_lines` splits its input at string literals and comments, so the
+/// first and last lines of `s` may be only part of a line:
+/// - The first line may be the end of the line that a string literal or a
+///   comment is on. Its newline is always kept. If the rest of it is only
+///   whitespace, that whitespace is dropped.
+/// - If the last line has no newline, it is kept as is, because it may be the
+///   spacing before the next string literal or comment.
+///
+/// Do not call this on text with string literals. It would remove the empty
+/// lines inside them.
 fn remove_empty_interior_lines(s: &str) -> String {
-    let mut new_s = String::new();
-    if s.starts_with('\n') {
-        new_s.push('\n');
-    }
-    new_s.push_str(
-        s.split_inclusive('\n')
-            // in the case where `s` does not end in a newline, `!ss.contains('\n')`
-            // preserves whitespace on the last line
-            .filter(|ss| !ss.trim().is_empty() || !ss.contains('\n'))
-            .collect::<Vec<_>>()
-            .join("")
-            .as_str(),
-    );
-    new_s
+    s.split_inclusive('\n')
+        .enumerate()
+        .filter_map(|(i, line)| {
+            if !line.trim().is_empty() || !line.contains('\n') {
+                Some(line)
+            } else if i == 0 {
+                Some("\n")
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 /// Remove empty lines, safely handling newlines that occur in quotations.
