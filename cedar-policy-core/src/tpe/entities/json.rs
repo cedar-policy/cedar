@@ -17,10 +17,12 @@
 //! The JSON format for partial entities and request contexts.
 //!
 //! The concrete entity JSON format, where an attribute, tag, or context field
-//! may be given an in-band marker `{ "__extn": { "fn": "partial", "arg": <state> } }`
-//! in place of its value. `partial` is not an extension function, so concrete
-//! data can only contain a marker where the declared type is a record with an
-//! `__extn` attribute. A marker there is rejected as ambiguous.
+//! may be given a marker `{ "__extn": { "fn": "partial", "arg": <state> } }`
+//! in place of its value.
+//!
+//! This marker can be ambiguous if the declared type for an entity has an
+//! `__extn` attribute. In this case parsing a partial entity defining this
+//! attribute (or, ambiguously, declaring at unknown), is considered an error.
 
 use super::{PartialEntities, PartialEntity};
 use crate::ast::EntityUID;
@@ -52,23 +54,22 @@ type JsonMap = BTreeMap<SmolStr, JsonValueWithNoDuplicateKeys>;
 /// A single partial entity
 ///
 /// The same JSON format as a concrete entity, but any value may instead be a `partial` marker.
-/// Unlike for a concrete entity, the tags are open by default: a tag that `tags` does not list is
-/// unknown rather than absent.
 #[serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct EntityJson {
     /// UID of the entity, specified in any form accepted by `EntityUidJson`
     uid: EntityUidJson,
-    /// Attribute values: concrete JSON values or `partial` markers. Duplicate keys are rejected at
-    /// every level. A missing or `null` `attrs` is the same as `{}`.
+    /// Attribute values. These are concrete JSON values but may also include a `partial`
+    /// markers in the place of any attribute.
     #[serde_as(as = "serde_with::DefaultOnNull<serde_with::MapPreventDuplicates<_, _>>")]
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     attrs: JsonMap,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     /// Parents of the entity, specified in any form accepted by `EntityUidJson`
     parents: Option<Vec<EntityUidJson>>,
-    /// Tag values, as for `attrs`. A missing or `null` `tags` is the same as `{}`: every tag is
-    /// unknown.
+    /// Tag values. Provided in the same format sa attribute values, except,
+    /// where attributes are _closed_ (the schema declares all attributes),
+    /// the tags remain _open_ because the schema does not list what tags may exist.
     #[serde_as(as = "serde_with::DefaultOnNull<serde_with::MapPreventDuplicates<_, _>>")]
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     tags: JsonMap,
