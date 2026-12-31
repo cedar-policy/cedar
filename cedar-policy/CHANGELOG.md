@@ -19,6 +19,7 @@ Cedar Language Version: TBD
 - Added `Policy::get_invalid_request_envs()` and `Template::get_invalid_request_envs()` to get the `RequestEnv`s
   of a schema for which a policy or template has type errors. (These join the existing `get_valid_request_envs()`,
   which cannot tell a request env with type errors from one for which the policy is trivially false.)
+  (#2810, resolving #2809)
 
 ### Changed
 
