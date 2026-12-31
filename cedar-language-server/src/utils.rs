@@ -220,7 +220,7 @@ pub(crate) fn get_operator_at_position(position: Position, text: &str) -> Option
         .char_indices()
         .rev()
         .find(|(_, c)| !is_operator_char(*c))
-        .map_or(0, |(i, _)| i + 1);
+        .map_or(0, |(i, c)| i + c.len_utf8());
 
     // Find the end of the operator
     #[expect(
@@ -241,7 +241,7 @@ pub(crate) fn get_operator_at_position(position: Position, text: &str) -> Option
             // Check if our cursor position is within this operator
             let absolute_op_start = start + op_start;
             let absolute_op_end = absolute_op_start + op.len();
-            char_pos >= absolute_op_start && char_pos <= absolute_op_end
+            byte_pos >= absolute_op_start && byte_pos <= absolute_op_end
         })
     })
 }
@@ -1536,6 +1536,19 @@ permit(
                     range.start.character, paren_char_idx, policy
                 );
             }
+        }
+
+        #[test]
+        fn get_operator_at_position_after_multibyte_prefix() {
+            // 'é' is 2 bytes; "==" starts at char index 4 (byte index 5).
+            let text = r#""é" == "a""#;
+            let op = get_operator_at_position(Position::new(0, 4), text);
+            similar_asserts::assert_eq!(op, Some("=="));
+
+            // Multi-byte character immediately preceding the operator.
+            let adjacent = "é==1";
+            let op_adj = get_operator_at_position(Position::new(0, 1), adjacent);
+            similar_asserts::assert_eq!(op_adj, Some("=="));
         }
     }
 }
