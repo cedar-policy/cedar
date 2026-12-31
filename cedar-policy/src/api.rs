@@ -3641,6 +3641,25 @@ fn get_valid_request_envs(ast: &ast::Template, s: &Schema) -> impl Iterator<Item
         .into_iter()
 }
 
+/// Get invalid request envs for an `ast::Template`
+///
+/// This function is called by [`Template::get_invalid_request_envs`] and
+/// [`Policy::get_invalid_request_envs`]
+fn get_invalid_request_envs(ast: &ast::Template, s: &Schema) -> impl Iterator<Item = RequestEnv> {
+    let tc = Typechecker::new(
+        &s.0,
+        cedar_policy_core::validator::ValidationMode::default(),
+    );
+    tc.typecheck_by_request_env(ast)
+        .filter_map(|(env, pc)| match pc {
+            PolicyCheck::Success(_) => None,
+            PolicyCheck::Irrelevant(errors, _) => (!errors.is_empty()).then(|| env.into()),
+            PolicyCheck::Fail(_) => Some(env.into()),
+        })
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+}
+
 /// Policy template datatype
 //
 // NOTE: Unlike the internal type [`ast::Template`], this type only supports
@@ -3984,6 +4003,18 @@ impl Template {
     /// not trivially false.
     pub fn get_valid_request_envs(&self, s: &Schema) -> impl Iterator<Item = RequestEnv> {
         get_valid_request_envs(&self.ast, s)
+    }
+
+    /// Get the invalid [`RequestEnv`]s for this template, according to the schema.
+    ///
+    /// That is, all the [`RequestEnv`]s in the schema for which this template
+    /// fails to typecheck. A [`RequestEnv`] for which this template is trivially
+    /// false is only returned if typechecking reports an error there.
+    ///
+    /// This runs the typechecker only. Errors that other validation passes
+    /// report, such as an unrecognized action in the scope, are not reflected.
+    pub fn get_invalid_request_envs(&self, s: &Schema) -> impl Iterator<Item = RequestEnv> {
+        get_invalid_request_envs(&self.ast, s)
     }
 }
 
@@ -4436,6 +4467,18 @@ impl Policy {
     /// not trivially false.
     pub fn get_valid_request_envs(&self, s: &Schema) -> impl Iterator<Item = RequestEnv> {
         get_valid_request_envs(self.ast.template(), s)
+    }
+
+    /// Get the invalid [`RequestEnv`]s for this policy, according to the schema.
+    ///
+    /// That is, all the [`RequestEnv`]s in the schema for which this policy
+    /// fails to typecheck. A [`RequestEnv`] for which this policy is trivially
+    /// false is only returned if typechecking reports an error there.
+    ///
+    /// This runs the typechecker only. Errors that other validation passes
+    /// report, such as an unrecognized action in the scope, are not reflected.
+    pub fn get_invalid_request_envs(&self, s: &Schema) -> impl Iterator<Item = RequestEnv> {
+        get_invalid_request_envs(self.ast.template(), s)
     }
 
     /// Get all entity literals occuring in a `Policy`
