@@ -176,7 +176,7 @@ pub(crate) fn get_word_at_position(position: Position, text: &str) -> Option<&st
         .char_indices()
         .rev()
         .find(|(_, c)| !is_word_char(*c))
-        .map_or(0, |(i, _)| i + 1);
+        .map_or(0, |(i, c)| i + c.len_utf8());
 
     // Find the end of the word
     #[expect(
@@ -1536,6 +1536,14 @@ permit(
                     range.start.character, paren_char_idx, policy
                 );
             }
+        }
+
+        #[test]
+        fn get_word_at_position_after_multibyte_delimiter() {
+            // '“' is 3 bytes in UTF-8; cursor on 'p' (char index 1) should return "principal".
+            let text = "“principal”";
+            let word = get_word_at_position(Position::new(0, 1), text);
+            similar_asserts::assert_eq!(word, Some("principal"));
         }
     }
 }
