@@ -10154,6 +10154,65 @@ mod deep_eq {
     }
 }
 
+mod invalid_request_envs {
+    use crate::{Policy, RequestEnv, Schema, Template};
+
+    fn schema() -> Schema {
+        r"
+        entity User, Book;
+        action view appliesTo { principal: User, resource: Book, context: { public: Bool } };
+        action edit appliesTo { principal: User, resource: Book };
+        "
+        .parse()
+        .unwrap()
+    }
+
+    fn invalid_actions(envs: impl Iterator<Item = RequestEnv>) -> Vec<String> {
+        envs.map(|env| env.action().to_string()).collect()
+    }
+
+    #[test]
+    fn type_error_in_one_env() {
+        let p: Policy = "permit(principal, action, resource) when { context.public };"
+            .parse()
+            .unwrap();
+        let invalid = p.get_invalid_request_envs(&schema());
+        assert_eq!(invalid_actions(invalid), [r#"Action::"edit""#]);
+        let t: Template =
+            "permit(principal == ?principal, action, resource) when { context.public };"
+                .parse()
+                .unwrap();
+        let invalid = t.get_invalid_request_envs(&schema());
+        assert_eq!(invalid_actions(invalid), [r#"Action::"edit""#]);
+    }
+
+    #[test]
+    fn trivially_false_with_type_error() {
+        let p: Policy =
+            "permit(principal, action, resource) when { if context.nope then false else false };"
+                .parse()
+                .unwrap();
+        let invalid = p.get_invalid_request_envs(&schema());
+        assert_eq!(
+            invalid_actions(invalid),
+            [r#"Action::"edit""#, r#"Action::"view""#]
+        );
+    }
+
+    #[test]
+    fn trivially_false_is_not_invalid() {
+        for policy in [
+            // false for `edit` because of the scope
+            r#"permit(principal, action == Action::"view", resource) when { context.public };"#,
+            // false for `edit` because of the condition
+            "permit(principal, action, resource) when { context has public && context.public };",
+        ] {
+            let p: Policy = policy.parse().unwrap();
+            assert_eq!(p.get_invalid_request_envs(&schema()).count(), 0);
+        }
+    }
+}
+
 mod has_non_scope_constraint {
     use crate::{Policy, Template};
 

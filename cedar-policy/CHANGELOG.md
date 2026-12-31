@@ -14,6 +14,12 @@ Starting with version 3.2.4, changes marked with a star (*) are _language breaki
 
 Cedar Language Version: TBD
 
+### Added
+
+- Added `Policy::get_invalid_request_envs()` and `Template::get_invalid_request_envs()` to get the `RequestEnv`s
+  of a schema for which a policy or template has type errors. (These join the existing `get_valid_request_envs()`,
+  which cannot tell a request env with type errors from one for which the policy is trivially false.)
+
 ### Changed
 
 - The JSON schema returned by `ffi::link_schemas` writes record types shared more than once as a generated common
