@@ -4280,6 +4280,12 @@ mod tests {
                 ).exactly_one_underline("1").build(),
             ),
             (
+                r#"permit(principal is if, action, resource);"#,
+                ExpectedErrorMessageBuilder::error(
+                    "this identifier is reserved and cannot be used: if",
+                ).exactly_one_underline("if").build(),
+            ),
+            (
                 r#"permit(principal, action is Action, resource);"#,
                 ExpectedErrorMessageBuilder::error(
                     "`is` cannot appear in the action scope",
@@ -5142,6 +5148,15 @@ mod tests {
         expect_reserved_ident("false::bar::principal", "false");
         expect_reserved_ident("foo::in::principal", "in");
         expect_reserved_ident("foo::is::bar::principal", "is");
+        expect_reserved_ident(r#"if::"a""#, "if");
+        expect_reserved_ident(r#"true::"a""#, "true");
+        expect_reserved_ident(r#"false::"a""#, "false");
+        // an if-expression can't start on the right-hand side of a relation
+        expect_reserved_ident("principal == if", "if");
+        expect_reserved_ident("principal in if", "if");
+        expect_reserved_ident("principal is if", "if");
+        expect_reserved_ident("principal is User in if", "if");
+        expect_reserved_ident("principal like if", "if");
     }
 
     #[test]

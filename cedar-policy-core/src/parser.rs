@@ -524,6 +524,20 @@ mod tests {
     }
 
     #[test]
+    fn entity_literals3() {
+        let src = "if::{ a: 1 }";
+        let errs = parse_euid(src).unwrap_err();
+        expect_exactly_one_error(
+            src,
+            &errs,
+            &ExpectedErrorMessageBuilder::error("invalid entity literal: if::{a: 1}")
+                .help("entity literals should have a form like `Namespace::User::\"alice\"`")
+                .exactly_one_underline("if::{ a: 1 }")
+                .build(),
+        );
+    }
+
+    #[test]
     fn interpret_exprs() {
         let request = eval::test::basic_request();
         let entities = eval::test::basic_entities();

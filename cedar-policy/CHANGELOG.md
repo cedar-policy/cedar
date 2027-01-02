@@ -33,6 +33,8 @@ Cedar Language Version: TBD
   `{"Value": {"__extn": {"fn": "isIpv4", "args": []}}}`.
 - `Entities::is_ancestor_of` now returns `true` when both arguments are the same entity and that entity exists in the
   `Entities`, matching the semantics of `in` (#2805).
+- Improved the parse error for `if`, `true` or `false` used as an entity type, such as `if::"a"`, and for a plain `if`
+  on the right-hand side of a relation in a policy condition, such as `principal in if` (#407).
 
 ## [4.16.0] - 2026-12-16
 

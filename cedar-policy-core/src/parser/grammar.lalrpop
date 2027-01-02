@@ -127,12 +127,12 @@ pub Policy: Node<Option<cst::Policy>> = {
     }
 }
 
-// VariableDef := Variable [':' Name] ['is' Add] [('in' | '==') Expr]
-// The argument to `is`, if present, is parsed as an `Add` rather than a `Name`
-// to enable better error reporting. It is parsed as an `Add` rather than an
-// `Expr` to void ambiguity with a subsequent `in`.
+// VariableDef := Variable [':' Name] ['is' Operand] [('in' | '==') Expr]
+// The argument to `is`, if present, is parsed as an `Operand` rather than a
+// `Name` to enable better error reporting. It is parsed as an `Operand` rather
+// than an `Expr` to void ambiguity with a subsequent `in`.
 VariableDef: Node<Option<cst::VariableDef>> = {
-    <l:@L> <variable: AnyIdent> <unused_type_name: (":" <Name>)?> <entity_type: (IS <Add>)?>
+    <l:@L> <variable: AnyIdent> <unused_type_name: (":" <Name>)?> <entity_type: (IS <Operand>)?>
         <ineq: (RelOp Expr)?> <r:@R>
         => Node::with_source_loc(Some(cst::VariableDef{ variable,unused_type_name,entity_type,ineq, }), Loc::new(l..r, src.clone())),
 }
@@ -230,31 +230,32 @@ And: Node<Option<cst::And>> = {
     <l:@L> <i:Relation> <e:("&&" <Relation>)*> <r:@R>
         => Node::with_source_loc(Some(cst::And{initial: i, extended: e}), Loc::new(l..r, src.clone())),
 }
-// Relation := Add {RelOp Add} | Add HAS Add | Add LIKE Add | Add IS Add (IN Add)?
+// Relation := Add {RelOp Operand} | Add HAS Operand | Add LIKE Operand | Add IS Operand (IN Operand)?
 Relation: Node<Option<cst::Relation>> = {
-    <l:@L> <i:Add> <e:(RelOp Add)*> <r:@R>
+    <l:@L> <i:Add> <e:(RelOp Operand)*> <r:@R>
         => Node::with_source_loc(Some(cst::Relation::Common{initial: i, extended: e}), Loc::new(l..r, src.clone())),
-    <l:@L> <t:Add> HAS <f:Add> <r:@R>
+    <l:@L> <t:Add> HAS <f:Operand> <r:@R>
         => Node::with_source_loc(Some(cst::Relation::Has{target: t, field: f}), Loc::new(l..r, src.clone())),
-    // The following rule exists allegedly for the sake of better error
-    // reporting. RFC 62 (extended has operator) allows a sequence of
-    // identifiers separated by . as RHS. Hence, we need to extend this rule to
-    // `HAS IF { MemAccess }`, as opposed to the original `HAS IF`.
-    <l:@L> <t:Add> HAS <ii:IfIdent> <a:MemAccess*> <r:@R> => {
+    <l:@L> <t:Add> LIKE <p:Operand> <r:@R>
+        => Node::with_source_loc(Some(cst::Relation::Like{target: t, pattern: p}), Loc::new(l..r, src.clone())),
+    <l:@L> <t:Add> IS <n:Operand> <e: (IN <Operand>)?> <r:@R>
+        => Node::with_source_loc(Some(cst::Relation::IsIn{target: t, entity_type: n, in_entity: e}), Loc::new(l..r, src.clone())),
+}
+// Operand := Add | IF {MemAccess}
+// The right-hand side of a relation in a condition, or of `is` in the scope. An
+// if-expression can't start here, so a plain `if` is parsed as an identifier to
+// enable better error reporting. The `MemAccess` is for `has if.x` (RFC 62).
+Operand: Node<Option<cst::Add>> = {
+    Add,
+    <l:@L> <i:IfIdent> <a:MemAccess*> <r:@R> => {
         // Create an add expression from this identifier
-        let id1 = Node::with_source_loc(Some(cst::Name{path: vec![], name: ii}), Loc::new(l..r, src.clone()));
+        let id1 = Node::with_source_loc(Some(cst::Name{path: vec![], name: i}), Loc::new(l..r, src.clone()));
         let id2 = Node::with_source_loc(Some(cst::Primary::Name(id1)), Loc::new(l..r, src.clone()));
         let id3 = Node::with_source_loc(Some(cst::Member{ item: id2, access: a }), Loc::new(l..r, src.clone()));
         let id4 = Node::with_source_loc(Some(cst::Unary{op: None, item:id3}), Loc::new(l..r, src.clone()));
         let id5 = Node::with_source_loc(Some(cst::Mult{initial: id4, extended: vec![]}), Loc::new(l..r, src.clone()));
-        let id6 = Node::with_source_loc(Some(cst::Add{initial:id5, extended: vec![]}), Loc::new(l..r, src.clone()));
-
-        Node::with_source_loc(Some(cst::Relation::Has{target: t, field: id6}), Loc::new(l..r, src.clone()))
+        Node::with_source_loc(Some(cst::Add{initial:id5, extended: vec![]}), Loc::new(l..r, src.clone()))
     },
-    <l:@L> <t:Add> LIKE <p:Add> <r:@R>
-        => Node::with_source_loc(Some(cst::Relation::Like{target: t, pattern: p}), Loc::new(l..r, src.clone())),
-    <l:@L> <t:Add> IS <n:Add> <e: (IN <Add>)?> <r:@R>
-        => Node::with_source_loc(Some(cst::Relation::IsIn{target: t, entity_type: n, in_entity: e}), Loc::new(l..r, src.clone())),
 }
 // RelOp     := '<' | '<=' | '>=' | '>' | '!=' | '==' | 'in' | '=' (the '=' is just to provide an error suggesting '==' instead)
 RelOp: cst::RelOp = {
@@ -361,11 +362,20 @@ NameInline: Node<Option<cst::Name>> = {
     <l:@L> <p:(<AnyIdent> "::")+> <n:AnyIdent> <r:@R>
         => Node::with_source_loc(Some(cst::Name{path: p, name: n}), Loc::new(l..r, src.clone()))
 }
-// Ref := Name '::' (STR | '{' [RefInits] '}')
+// RefName := Name | IDENT
+// Unlike `Name`, it can be a single `SpecialIdent`, to enable better error
+// reporting. In `Primary`, that would conflict with `Literal` and `Expr`.
+#[inline]
+RefName: Node<Option<cst::Name>> = {
+    NameInline,
+    <l:@L> <n:SpecialIdent> <r:@R>
+        => Node::with_source_loc(Some(cst::Name{path: vec![], name: n}), Loc::new(l..r, src.clone())),
+}
+// Ref := RefName '::' (STR | '{' [RefInits] '}')
 pub Ref: Node<Option<cst::Ref>> = {
-    <l:@L> <n:NameInline> "::" <s:Str> <r:@R>
+    <l:@L> <n:RefName> "::" <s:Str> <r:@R>
         => Node::with_source_loc(Some(cst::Ref::Uid{path:n,eid:s}), Loc::new(l..r, src.clone())),
-    <l:@L> <n:NameInline> "::" "{" <is:Comma<RefInit>> "}" <r:@R>
+    <l:@L> <n:RefName> "::" "{" <is:Comma<RefInit>> "}" <r:@R>
         => Node::with_source_loc(Some(cst::Ref::Ref{path:n,rinits:is}), Loc::new(l..r, src.clone())),
 }
 
